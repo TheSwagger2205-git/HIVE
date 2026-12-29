@@ -39,6 +39,18 @@ local ok, err = run("drone/startup.lua", {
 assert(not ok and err == sentinel, tostring(err))
 assert(packet and packet.name == "HIVE-001" and packet.gps and packet.z == -4934)
 assert(packet.fuel == 500 and packet.occupied == 1)
+-- A fresh computer with an unrelated ID must not pretend to be drone 08.
+local pendingLabel,pendingPacket,pendingHeader,row
+ok,err=run("drone/startup.lua",{
+    turtle={getItemCount=function()return 0 end,getFuelLevel=function()return 500 end,getFuelLimit=function()return 20000 end},
+    peripheral=peripheralMock,gps={locate=function()return 710,77,-4934 end},
+    os={getComputerLabel=function()return pendingLabel end,setComputerLabel=function(label)pendingLabel=label end,getComputerID=function()return 8 end},
+    rednet={open=function()end,broadcast=function(data)pendingPacket=data end},
+    term={setCursorPos=function(_,y)row=y end,clearLine=function()end,getSize=function()return 39,13 end,write=function(v)if row==1 then pendingHeader=v end end},
+    print=function()end,sleep=function()error(sentinel)end
+})
+assert(not ok and err==sentinel,tostring(err))
+assert(pendingLabel=="DRONE-PENDING" and pendingPacket.name=="DRONE-PENDING" and pendingHeader:find("DRONE-PENDING",1,true))
 
 local frames, current, tick = {}, {}, 0
 local monitor = {
@@ -597,6 +609,7 @@ local function autoTest(options)
         local r={};for k,item in pairs(v)do r[k]=clone(item)end;return r
     end
     local currentLabel="HIVE-AUTO"
+    local currentRow,header
     local env={
         turtle=mockTurtle,peripheral=peripheralMock,
         gps={locate=function()
@@ -644,7 +657,7 @@ local function autoTest(options)
             serialize=function(v)sequence=sequence+1;serialized[sequence]=clone(v);return tostring(sequence)end,
             unserialize=function(s)return clone(serialized[tonumber(s)])end
         },
-        term={setCursorPos=function()end,clearLine=function()end,getSize=function()return 39,13 end,write=function()end},
+        term={setCursorPos=function(_,y)currentRow=y end,clearLine=function()end,getSize=function()return 39,13 end,write=function(v)if currentRow==1 then header=v end end},
         print=function()end,
         parallel={waitForAll=function(telemetry,mine)inMission=true;mine();inMission=false;telemetry()end},
         sleep=function()if options.remote then coroutine.yield("sleep") elseif inMission then waiting=waiting+1;assert(waiting<20,"Unexpected retry loop") else error(sentinel) end end
@@ -701,7 +714,7 @@ local function autoTest(options)
     end
     assert(not ok and err==sentinel,tostring(err))
     assert(atDock() and heading==0,"Auto did not return to home")
-    if options.remote then assert(zoneRequestTo==11,"Paired drone did not request HQ bounds") end
+    if options.remote then assert(zoneRequestTo==11,"Paired drone did not request HQ bounds");assert(header and header:find("DRONE-01",1,true),"Terminal did not refresh assigned name") end
     if options.shaftMachine or options.shaftUnknown then assert(blockQueries==1,"Unknown block approval not cached") end
     if options.shared then
         assert(not sharedHeld,"Shaft lease not released after docking")

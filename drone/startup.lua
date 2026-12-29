@@ -1,4 +1,4 @@
--- HIVE v0.7.2: bounded strip mining + face-connected vein following.
+-- HIVE v0.7.3: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -6,8 +6,10 @@ assert(modem, "No wireless modem equipped.")
 rednet.open(peripheral.getName(modem))
 
 local name = os.getComputerLabel()
-if not name then
-    name = string.format("HIVE-%03d", os.getComputerID())
+-- A computer ID is an internal network address, never its fleet number.
+-- Use a neutral placeholder until HQ returns the persistent assigned label.
+if not name or (name:match("^HIVE%-%d+$") and os.setComputerLabel) then
+    name="DRONE-PENDING"
     os.setComputerLabel(name)
 end
 
@@ -70,8 +72,18 @@ local function telemetry()
             remote = hqID ~= nil, hq = hqID, busy = jobRunning == true
         }, protocol)
         local pos = x and string.format("%d, %d, %d", x, y, z) or "GPS unavailable"
-        term.setCursorPos(1, 4)
         local width, height = term.getSize()
+        -- Refresh the actual label, including the first HQ assignment, rather
+        -- than leaving the provisional startup banner on the terminal.
+        local liveName=os.getComputerLabel() or name
+        term.setCursorPos(1,1);term.clearLine()
+        term.write(("HIVE v0.7.3 | "..liveName):sub(1,width))
+        if height>=2 then
+            term.setCursorPos(1,2);term.clearLine()
+            term.write((liveName=="DRONE-PENDING" and "Waiting for HQ name" or "Hold Ctrl+T to stop"):sub(1,width))
+        end
+        if height>=3 then term.setCursorPos(1,3);term.clearLine() end
+        term.setCursorPos(1,4)
         local lines = {
             "Position: " .. pos,
             "Fuel: " .. tostring(fuel) .. " | Slots: " .. occupied .. "/16",
@@ -1383,7 +1395,7 @@ local function jobLoop()
     end
 end
 
-print("HIVE v0.7.2 | " .. name)
+print("HIVE v0.7.3 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")

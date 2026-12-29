@@ -139,3 +139,7 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 - HQ assigns stable numbered labels to drones, GPS hosts and automatically named physical mines; device allocations persist across restarts.
 - Create raw stone mining support; unknown block decisions pause paired auto missions until HQ ALLOW/BLOCK/RECALL. Persist fleet-wide block decisions. Hard hazards and infrastructure stay protected.
 - Block policy editing and safe detour planning remain future work.
+
+### v0.7.3 – Consistent drone display names
+
+- Unregistered turtles display DRONE-PENDING, not their internal computer ID. Refresh terminal header after the stable HQ assignment; existing matching DRONE labels remain unchanged.

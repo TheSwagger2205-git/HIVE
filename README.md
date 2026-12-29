@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.7.2 — shared entrances, self-excavating shafts and bedrock quarry
+## Current version: v0.7.3 — shared entrances, self-excavating shafts and bedrock quarry
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -65,7 +65,7 @@ On your Advanced Mining Turtle equipped with an Ender Modem:
 wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.lua drone
 ```
 
-No manual label is needed. Once paired, HQ assigns DRONE-01, DRONE-02, etc., in registration order. A provisional HIVE-ID label may appear before pairing. Headquarters should display the drone within a few seconds.
+No manual label is needed. Once paired, HQ assigns DRONE-01, DRONE-02, etc., in registration order. An unregistered drone temporarily displays DRONE-PENDING, never a computer-ID number. Its terminal banner refreshes to the assigned name after pairing. Headquarters should display the drone within a few seconds.
 
 ### First mining mission
 
