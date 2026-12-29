@@ -1,4 +1,4 @@
--- HIVE v0.7.0 headquarters: touchscreen fleet control.
+-- HIVE v0.7.1 headquarters: touchscreen fleet control.
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
 local monitor = peripheral.find("monitor")
 assert(modem, "No wireless modem attached.")
@@ -367,16 +367,31 @@ end
 local function changeBound(key,delta)
     if not draft then return end
     local value=draft[key]+delta
-    if key=="minY" or key=="maxY" then value=math.max(-64,math.min(319,value))
+    if key=="minY" or key=="maxY" or key=="entryY" then value=math.max(-64,math.min(319,value))
     else value=math.max(-29999999,math.min(29999999,value)) end
     draft[key]=value;dirty=true
-    feedback="Unsaved boundary changes"
+    feedback=key:sub(1,5)=="entry" and "Unsaved entrance changes" or "Unsaved boundary changes"
 end
 local function saveDraft()
     if not validZone(draft) then feedback="Invalid bounds: min <= max; X/Z span <= 256";return end
+    local old=mineRecord(draft.name)
+    old=old and old.zone
+    local changing=not old or old.entryX~=draft.entryX or old.entryY~=draft.entryY or old.entryZ~=draft.entryZ
+    if changing then
+        -- Do not move a live shaft definition while a drone may be travelling it.
+        if old and old.entryX and entryLocks[tostring(old.entryX)..":"..tostring(old.entryZ)] then
+            feedback="Shaft occupied; recall and dock drones first";return
+        end
+        for _,d in pairs(drones) do
+            if d.busy and d.mine==draft.name then feedback="Recall active mine drones first";return end
+        end
+    end
     -- Prevent accidental authorization over a known registered docking block.
     for _,d in pairs(drones) do
         local p=d.home
+        if p and draft.entryX==p.x and draft.entryZ==p.z then
+            feedback="Refused: shaft intersects a registered dock";return
+        end
         if p and p.x>=draft.minX and p.x<=draft.maxX and p.y>=draft.minY and p.y<=draft.maxY
             and p.z>=draft.minZ and p.z<=draft.maxZ then
             feedback="Refused: mine contains a registered dock";return
@@ -399,6 +414,58 @@ local function cancelDraft()
         else setupName=nil;draft=nil;feedback="No saved mine" end
     end
 end
+local function importEntry()
+    local ext=mines[setupName] and mines[setupName].zone
+    if not ext or not ext.entryX then feedback="No GPS entrance received";return end
+    draft.entryX,draft.entryY,draft.entryZ=ext.entryX,ext.entryY,ext.entryZ
+    dirty=true;feedback="Entrance copied; SAVE to apply"
+end
+local function setEntry()
+    if draft.entryX then return end
+    local d=selected and drones[selected]
+    local p=d and d.home
+    draft.entryX,draft.entryY,draft.entryZ=p and p.x or draft.minX,p and p.y or draft.maxY,p and p.z or draft.minZ
+    dirty=true;feedback="Adjust XYZ to the actual EMPTY shaft block"
+end
+local function drawCoordinate(row,key,label,width,at,button)
+    at(row,1,label..": "..draft[key])
+    if width>=46 then
+        button(row,17,"-64",function()changeBound(key,-64)end)
+        button(row,22,"-16",function()changeBound(key,-16)end)
+        button(row,27,"-1",function()changeBound(key,-1)end)
+        button(row,31,"+1",function()changeBound(key,1)end)
+        button(row,35,"+16",function()changeBound(key,16)end)
+        button(row,40,"+64",function()changeBound(key,64)end)
+    else
+        button(row,17,"-16",function()changeBound(key,-16)end)
+        button(row,22,"-1",function()changeBound(key,-1)end)
+        button(row,26,"+1",function()changeBound(key,1)end)
+        button(row,30,"+16",function()changeBound(key,16)end)
+    end
+end
+local function drawEntrySetup(width,height,at,button)
+    at(1,1,"HIVE | ENTRANCE SETUP",colors.lime)
+    button(1,width-6,"BACK",function()screen="mines" end)
+    at(2,1,"Mine: "..setupName..(dirty and " | UNSAVED" or ""),dirty and colors.yellow or colors.gray)
+    at(3,1,"Set the actual shaft block, not the computer",colors.gray)
+    if draft.entryX then
+        drawCoordinate(5,"entryX","Entry X",width,at,button)
+        drawCoordinate(6,"entryY","Entry Y",width,at,button)
+        drawCoordinate(7,"entryZ","Entry Z",width,at,button)
+        button(9,1,"CLEAR",function()
+            draft.entryX,draft.entryY,draft.entryZ=nil,nil,nil;dirty=true;feedback="Manual shaft selected; SAVE to apply"
+        end,colors.orange)
+    else
+        at(5,1,"Manual shaft (no shared entrance)",colors.gray)
+        button(9,1,"SET XYZ",setEntry)
+    end
+    local ext=mines[setupName] and mines[setupName].zone
+    if ext and ext.entryX then button(9,12,"IMPORT GPS",importEntry) end
+    button(11,1,"SAVE",saveDraft,colors.lime)
+    button(11,9,"CANCEL",function()cancelDraft();screen="mines" end,colors.orange)
+    at(13,1,"Recall drones before moving a shared shaft",colors.gray)
+    at(height,1,feedback,colors.yellow)
+end
 local function drawMineSetup(width,height,at,button)
     at(1,1,"HIVE | MINE SETUP",colors.lime)
     button(1,width-6,"FLEET",function()
@@ -414,30 +481,14 @@ local function drawMineSetup(width,height,at,button)
     local labels={"X min","X max","Y min","Y max","Z min","Z max"}
     for i,key in ipairs(axes) do
         local row=3+i
-        at(row,1,labels[i]..": "..draft[key])
-        if width>=46 then
-            button(row,17,"-64",function()changeBound(key,-64)end)
-            button(row,22,"-16",function()changeBound(key,-16)end)
-            button(row,27,"-1",function()changeBound(key,-1)end)
-            button(row,31,"+1",function()changeBound(key,1)end)
-            button(row,35,"+16",function()changeBound(key,16)end)
-            button(row,40,"+64",function()changeBound(key,64)end)
-        else
-            button(row,17,"-16",function()changeBound(key,-16)end)
-            button(row,22,"-1",function()changeBound(key,-1)end)
-            button(row,26,"+1",function()changeBound(key,1)end)
-            button(row,30,"+16",function()changeBound(key,16)end)
-        end
+        drawCoordinate(row,key,labels[i],width,at,button)
     end
     local ext=mines[setupName] and mines[setupName].zone
     if draft.entryX then
-        at(10,1,("Entry: %d,%d,%d"):format(draft.entryX,draft.entryY,draft.entryZ),colors.cyan)
+        at(10,1,("Entry: %d,%d,%d"):format(draft.entryX,draft.entryY,draft.entryZ):sub(1,width-14),colors.cyan)
     else at(10,1,"Entry: manual shaft",colors.gray) end
-    if ext and ext.entryX then
-        button(10,width-5,"GPS",function()
-            draft.entryX,draft.entryY,draft.entryZ=ext.entryX,ext.entryY,ext.entryZ;dirty=true;feedback="Entrance copied; SAVE to apply"
-        end)
-    end
+    button(10,width-12,"EDIT",function()screen="entry" end)
+    if ext and ext.entryX then button(10,width-5,"GPS",importEntry) end
     button(11,1,"Y MIN -64",function()draft.minY=-64;dirty=true;feedback="Unsaved minimum Y: -64" end)
     button(11,15,"SAVE",saveDraft,colors.lime)
     button(11,24,"CANCEL",cancelDraft,colors.orange)
@@ -463,16 +514,17 @@ local function draw()
         at(row,col,value,color or colors.cyan)
         touches[#touches+1]={row=row,left=col,right=col+#value-1,fn=fn}
     end
-    if screen=="mines" then
+    if screen=="mines" or screen=="entry" then
         if width<36 or height<15 then at(1,1,"Larger monitor needed",colors.yellow);return end
-        drawMineSetup(width,height,at,button);return
+        if screen=="entry" then drawEntrySetup(width,height,at,button) else drawMineSetup(width,height,at,button) end
+        return
     end
     local ids,online={},0
     for id,d in pairs(drones) do ids[#ids+1]=id;if isLive(d) then online=online+1 end end
     table.sort(ids)
     at(1,1,"HIVE | FLEET CONTROL",colors.lime)
     if width>=36 and height>=15 then button(1,width-6,"MINES",openSetup) end
-    at(2,1,"Online: "..online.."/"..#ids.." | v0.7.0")
+    at(2,1,"Online: "..online.."/"..#ids.." | v0.7.1")
     if #ids==0 then at(4,1,"Waiting for drones...",colors.gray);return end
     if width<36 or height<15 then
         at(4,1,"Use a larger advanced monitor",colors.yellow)

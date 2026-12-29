@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.7.0 — shared entrances, self-excavating shafts and bedrock quarry
+## Current version: v0.7.1 — shared entrances, self-excavating shafts and bedrock quarry
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -224,7 +224,7 @@ A mine-registry computer can mark a shaft. Put it immediately beside the intende
 wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.lua mine MINE-01 713 -64 -4916 719 63 -4901 entrance west
 ```
 
-These are example/test-world coordinates; change them for your own mine. On HQ open **MINES**, select the mine, touch **GPS** if HQ already has a saved definition, then **SAVE**. This imports the entrance along with the configured bounds. The marker may then be powered off; HQ stores its coordinate. GPS hosts still run. Drones ignore their manual Shaft start when this mine has an entrance.
+These are example/test-world coordinates; change them for your own mine. On HQ open **MINES**, select the mine, touch **GPS** if HQ already has a saved definition, then **SAVE**. This imports the entrance along with the configured bounds. The marker may then be powered off; HQ stores its coordinate. To set or correct the coordinates without moving the marker, open **MINES → EDIT** on the Entry row, adjust Entry X/Y/Z with the buttons, then **SAVE → BACK**. If no entrance is set, choose **SET XYZ** first. **IMPORT GPS** copies the latest external marker again; **CLEAR** switches back to manual shaft configuration. Recall all drones using the shaft before editing it. GPS hosts still run. Drones ignore their manual Shaft start when this mine has an entrance.
 
 Place separate docking bays on an aligned row facing the mine (same heading). Each drone moves one block ahead, sideways toward the shared shaft, then forward to its column. If the entrance is at a different Y, the path to the entrance Y must already be clear. It excavates only downward in that exact column to its assigned mining level. Leave the horizontal path from the shaft to the near face clear at each level. The user must authorize safe terrain in the shaft itself: no built floors or structures within its vertical column.
 

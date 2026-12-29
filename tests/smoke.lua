@@ -89,17 +89,28 @@ ok, err = run("controller/startup.lua", {
             if events==13 then return "monitor_touch","left",27,13 end -- bottom +1
             if events==14 then return "monitor_touch","left",32,14 end -- size +4
             if events==15 then return "monitor_touch","left",1,15 end -- deploy quarry
-            if events==16 then return "rednet_message",9,{type="zone",zone={name="MINE-01",minX=700,maxX=731,minY=57,maxY=63,minZ=-4916,maxZ=-4885,entryX=716,entryY=77,entryZ=-4917}},"HIVE.mine.v1" end
+            if events==16 then return "rednet_message",9,{type="zone",zone={name="MINE-01",minX=700,maxX=731,minY=57,maxY=63,minZ=-4916,maxZ=-4885,entryX=715,entryY=78,entryZ=-4918}},"HIVE.mine.v1" end
             if events==17 then return "monitor_touch","left",42,1 end -- mines
             if events==18 then return "monitor_touch","left",1,11 end -- Y min -64
-            if events==19 then return "monitor_touch","left",15,11 end -- save
-            if events==20 then return "rednet_message",42,{type="zone_request",name="MINE-01"},"HIVE.mine.v1" end
-            if events==21 then return "monitor_touch","left",42,1 end -- fleet
-            if events==22 then return "rednet_message",42,{type="acquire",key="716:-4917",token="a"},"HIVE.entry.v1" end
-            if events==23 then return "rednet_message",43,{type="acquire",key="716:-4917",token="b"},"HIVE.entry.v1" end
-            if events==24 then return "rednet_message",42,{type="release",key="716:-4917",token="a"},"HIVE.entry.v1" end
-            if events==25 then return "rednet_message",43,{type="acquire",key="716:-4917",token="b"},"HIVE.entry.v1" end
-            if events==26 then tick=16;return "timer",1 end
+            if events==19 then return "monitor_touch","left",36,10 end -- entry editor
+            if events==20 then return "monitor_touch","left",31,5 end -- X +1
+            if events==21 then return "monitor_touch","left",27,6 end -- Y -1
+            if events==22 then return "monitor_touch","left",31,7 end -- Z +1
+            if events==23 then return "monitor_touch","left",1,11 end -- save
+            if events==24 then return "monitor_touch","left",42,1 end -- back
+            if events==25 then return "rednet_message",42,{type="zone_request",name="MINE-01"},"HIVE.mine.v1" end
+            if events==26 then return "monitor_touch","left",42,1 end -- fleet
+            if events==27 then return "rednet_message",42,{type="acquire",key="716:-4917",token="a"},"HIVE.entry.v1" end
+            if events==28 then return "rednet_message",43,{type="acquire",key="716:-4917",token="b"},"HIVE.entry.v1" end
+            if events==29 then return "rednet_message",42,{type="release",key="716:-4917",token="a"},"HIVE.entry.v1" end
+            if events==30 then return "rednet_message",43,{type="acquire",key="716:-4917",token="b"},"HIVE.entry.v1" end
+            if events==31 then return "monitor_touch","left",42,1 end -- mines
+            if events==32 then return "monitor_touch","left",36,10 end -- entry editor
+            if events==33 then return "monitor_touch","left",31,5 end -- X +1, unsafe while locked
+            if events==34 then return "monitor_touch","left",1,11 end -- refuse save
+            if events==35 then return "monitor_touch","left",9,11 end -- cancel
+            if events==36 then return "monitor_touch","left",42,1 end -- fleet
+            if events==37 then tick=16;return "timer",1 end
             error(sentinel)
         end
     },
@@ -141,8 +152,12 @@ assert(commands[5].job.kind=="quarry" and commands[5].job.size==12 and commands[
 assert(frameContains(frames[#frames],"HIVE-001 | OFFLINE"))
 assert(#entryReplies==4 and entryReplies[1].granted and not entryReplies[2].granted and entryReplies[3].granted and entryReplies[4].granted)
 assert(hqSerialized[tonumber(hqDisk["/hive/entrances.dat"])]["716:-4917"].id==43)
-assert(zoneReply and zoneReply.type=="zone" and zoneReply.zone.minY==-64 and zoneReply.zone.maxY==63 and zoneReply.zone.entryX==716 and zoneReply.zone.entryZ==-4917)
-assert(hqSerialized[tonumber(hqDisk["/hive/mines.dat"])]["MINE-01"].minY==-64)
+assert(zoneReply and zoneReply.type=="zone" and zoneReply.zone.minY==-64 and zoneReply.zone.maxY==63 and zoneReply.zone.entryX==716 and zoneReply.zone.entryY==77 and zoneReply.zone.entryZ==-4917)
+local persistedMine=hqSerialized[tonumber(hqDisk["/hive/mines.dat"])]["MINE-01"]
+assert(persistedMine.minY==-64 and persistedMine.entryX==716 and persistedMine.entryY==77 and persistedMine.entryZ==-4917)
+local refused=false
+for _,frame in ipairs(frames) do if frameContains(frame,"Shaft occupied; recall and dock drones first") then refused=true end end
+assert(refused,"Edited a locked shared shaft")
 
 local called
 ok, err = run("gps/startup.lua", {

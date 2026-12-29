@@ -129,3 +129,7 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 - GPS mine-computer entrance marker; import the shared shaft into HQ. Docks on a row may use the same shaft at separate mining levels.
 - Downward excavation restricted to the designated vertical shaft column. Horizontal access and all return paths remain dig-free.
 - Persisted HQ shaft passage locks with WAIT_ENTRY, acquire before transit, release inside mining level or after verified docking. No automatic expiry for stranded drones. Full mine-level collision avoidance and restart recovery remain future work.
+
+### v0.7.1 – Monitor entrance editor
+
+- Edit or create entrance XYZ on HQ without relocating mine computers. Import GPS or clear the shared entrance from the same screen. Active shaft passage locks prevent unsafe changes.
