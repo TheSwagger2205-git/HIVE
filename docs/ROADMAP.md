@@ -87,3 +87,8 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 - Temporary GPS outages pause excavation without motion and automatically resume only after the recovered location matches expected coordinates.
 - Dock servicing and heading calibration wait for GPS as necessary. GPS mismatches still require manual recovery.
 - Next: monitor-based fleet control (start/assign missions, pause, safely recall, and inspect drones). No remote commands are accepted yet.
+
+### v0.4.4 – Loaded-chunk boundary handling
+
+- Map explicit movement failures caused by unloaded chunks to OUT_OF_BOUNDS, with attempted chunk coordinates when known.
+- Return to dock using the existing path when possible; preserve status after unloading. If the return route is unavailable, stop for recovery. No force-loading or preflight chunk-map API is assumed.

@@ -375,7 +375,9 @@ local function autoTest(options)
         return x+dirs[heading+1][1],y,z+dirs[heading+1][2]
     end
     local function inspect(dir)
-        local a,b,c=nextPos(dir);local block=world[key(a,b,c)]
+        local a,b,c=nextPos(dir)
+        if options.unloaded and c>=5 then return false,"No block to inspect" end
+        local block=world[key(a,b,c)]
         return block~=nil,block
     end
     local function dig(dir)
@@ -392,8 +394,10 @@ local function autoTest(options)
         return false,"Full"
     end
     local function move(dir)
+        local a,b,c=nextPos(dir)
+        if options.unloaded and c>=5 then return false,"Cannot leave loaded world" end
         if fuel<=0 or inspect(dir) then return false,"Blocked or no fuel" end
-        x,y,z=nextPos(dir);fuel=fuel-1;moves=moves+1;return true
+        x,y,z=a,b,c;fuel=fuel-1;moves=moves+1;return true
     end
     local function back()
         heading=(heading+2)%4
@@ -478,6 +482,8 @@ auto,dug,moves=autoTest({offset=6})
 assert(auto.status=="ZONE_DONE" and dug>0 and auto.lanes==3,"Configurable shaft mission failed")
 auto,dug,moves=autoTest({longVein=true})
 assert(auto.status=="ZONE_DONE" and auto.ore==31,"Long connected vein was not fully mined")
+auto,dug,moves=autoTest({unloaded=true})
+assert(auto.status=="OUT_OF_BOUNDS" and auto.detail:find("chunk 0,0",1,true),"Unloaded chunk was not reported")
 -- Validate mine registry response and normalized corners.
 local sent
 ok,err=run("mine/startup.lua",{

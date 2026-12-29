@@ -1,4 +1,4 @@
--- HIVE v0.4.3 headquarters: wireless status dashboard.
+-- HIVE v0.4.4 headquarters: wireless status dashboard.
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
 local monitor = peripheral.find("monitor")
 assert(modem, "No wireless modem attached.")
@@ -63,7 +63,7 @@ local function draw()
     end
     table.sort(ids)
     line(1, "HIVE | MINING CONTROL", colors.lime)
-    line(2, "Online: " .. online .. "/" .. #ids .. " | v0.4.3")
+    line(2, "Online: " .. online .. "/" .. #ids .. " | v0.4.4")
     if #ids == 0 then
         line(4, "Waiting for drones...", colors.gray)
         return
@@ -83,7 +83,7 @@ local function draw()
         local live = now - d.seen < timeout
         local row = 4 + ((i - 1) % capacity) * 5
         line(row, d.name .. " | " .. (live and d.status or "OFFLINE"),
-            live and colors.lime or colors.red)
+            live and ((d.status == "OUT_OF_BOUNDS" or d.status == "BLOCKED" or d.status == "DOCK_ERROR" or d.status == "RECOVERY") and colors.red or ((d.status == "WAIT_GPS" or d.status == "WAIT_MINE") and colors.yellow or colors.lime)) or colors.red)
         line(row + 1, "XYZ: " .. d.position)
         line(row + 2, "Fuel: " .. tostring(d.fuel) .. " | Slots: " .. d.occupied .. "/16")
         line(row + 3, "Ore: " .. d.ore .. " | Tunnel: " .. d.progress .. "/" .. d.length .. " | D: " .. d.docks)

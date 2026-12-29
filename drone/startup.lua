@@ -1,4 +1,4 @@
--- HIVE v0.4.3: bounded strip mining + face-connected vein following.
+-- HIVE v0.4.4: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -186,6 +186,33 @@ local function safeDig(dir, oreOnly)
     return true
 end
 
+-- CC:Tweaked refuses to move into an unloaded destination. Only classify
+-- explicit chunk-loading failures; generic obstruction is not an unloaded chunk.
+local function isOutOfBounds(reason)
+    return type(reason)=="string" and reason:find("OUT_OF_BOUNDS:",1,true)~=nil
+end
+local function moveFailure(reason,dir,fallback)
+    local msg=tostring(reason or fallback or "Movement failed")
+    local lower=msg:lower()
+    if lower:find("cannot leave loaded world",1,true)
+        or lower:find("unloaded chunk",1,true)
+        or lower:find("chunk is not loaded",1,true) then
+        local dest
+        if autoMode and initialForward and tracked and dir~=nil then
+            dest=predicted(dir)
+        end
+        if dest then
+            return ("OUT_OF_BOUNDS: chunk %d,%d"):format(math.floor(dest.x/16),math.floor(dest.z/16))
+        end
+        return "OUT_OF_BOUNDS: unloaded chunk"
+    end
+    return msg
+end
+local function failureStatus(reason,default)
+    if isOutOfBounds(reason) then return "OUT_OF_BOUNDS" end
+    return default
+end
+
 local function face(dir)
     while heading ~= dir do
         if (dir - heading) % 4 == 3 then
@@ -261,7 +288,7 @@ local function step(dir, oreOnly)
             return false, "Protected: " .. tostring(block.name)
         end
         ok, err = dig()
-        if not ok then return false, err or "Dig failed" end
+        if not ok then return false, moveFailure(err,dir,"Dig failed") end
         state.blocks = state.blocks + 1
         if isOre(block) then state.ore = state.ore + 1; minedOre = true end
         present, block = inspect()
@@ -271,7 +298,7 @@ local function step(dir, oreOnly)
     ok, err = safeDig(dir, oreOnly)
     if not ok then return false, err end
     ok, err = move()
-    if not ok then return false, err or "Move failed" end
+    if not ok then return false, moveFailure(err,dir,"Move failed") end
     noteMove(dir)
     trail[#trail + 1] = dir
     return true
@@ -287,7 +314,7 @@ local function reverseOne()
     local inspect, _, move = methods(back)
     if inspect() then return false, "Return route obstructed" end
     ok, err = move()
-    if not ok then return false, err or "Return move failed" end
+    if not ok then return false, moveFailure(err,back,"Return move failed") end
     noteMove(back)
     trail[#trail] = nil
     return true
@@ -403,7 +430,7 @@ local function clearMove(dir)
     local inspect, _, move = methods(dir)
     if inspect() then return false, "Clear route blocked" end
     ok, err = move()
-    if not ok then return false, err or "Clear move failed" end
+    if not ok then return false, moveFailure(err,dir,"Clear move failed") end
     noteMove(dir)
     trail[#trail + 1] = dir
     return true
@@ -494,7 +521,7 @@ local function mine(startY)
         end
         local ok, err = serviceDock()
         if not ok then
-            state.status, state.detail = "DOCK_ERROR", err
+            state.status, state.detail = failureStatus(err,"DOCK_ERROR"), err
             return
         end
         state.status, state.detail = "DEPLOYING", "Leaving docking bay"
@@ -532,7 +559,7 @@ local function mine(startY)
     while #trail > 0 do
         local ok, err = reverseOne()
         if not ok then
-            state.status, state.detail = "BLOCKED", err
+            state.status, state.detail = failureStatus(err,"BLOCKED"), err
             print("Manual recovery needed: " .. err)
             return
         end
@@ -553,7 +580,7 @@ local function mine(startY)
             return
         end
     end
-    state.status = reason and "RETURNED" or "COMPLETE"
+    state.status = reason and failureStatus(reason,"RETURNED") or "COMPLETE"
     state.detail = reason or (dockMode and "Docked; cargo unloaded" or "Back at launch position")
 end
 
@@ -623,7 +650,7 @@ local function finishReturn(reason)
     state.status,state.detail="RETURNING",reason or "Lane complete"
     while #trail>0 do
         local ok,err=reverseOne()
-        if not ok then state.status,state.detail="BLOCKED",err; return false end
+        if not ok then state.status,state.detail=failureStatus(err,"BLOCKED"),err; return false end
     end
     local ok,err=face(0)
     if not ok then state.status,state.detail="BLOCKED",err; return false end
@@ -634,7 +661,7 @@ local function finishReturn(reason)
     if dockFailure then state.status,state.detail="DOCK_ERROR",dockFailure; return false end
     ok,err=serviceDock()
     if not ok then state.status,state.detail="DOCK_ERROR",err; return false end
-    if reason then state.status,state.detail="RETURNED",reason; return false end
+    if reason then state.status,state.detail=failureStatus(reason,"RETURNED"),reason; return false end
     return true
 end
 
@@ -643,12 +670,12 @@ local function calibrate()
     local start=waitPosition()
     if not same(start,home) then return false,"Not at registered dock" end
     local ok,err=turtle.forward()
-    if not ok then return false,err or "Calibration forward failed" end
+    if not ok then return false,moveFailure(err,nil,"Calibration forward failed") end
     local ahead=waitPosition()
     ok,err=turtle.back()
     if not ok then
         tracked=ahead
-        return false,err or "Calibration return failed"
+        return false,moveFailure(err,nil,"Calibration return failed")
     end
     tracked=waitPosition()
     if not same(tracked,home) then return false,"Calibration did not return home" end
@@ -671,7 +698,7 @@ local function autoMine()
     local ok,err=serviceDock()
     if not ok then state.status,state.detail="DOCK_ERROR",err;return end
     ok,err=calibrate()
-    if not ok then state.status,state.detail="RECOVERY",err;return end
+    if not ok then state.status,state.detail=failureStatus(err,"RECOVERY"),err;return end
 
     local fx,fz=initialForward.x,initialForward.z
     local rx,rz=-fz,fx
@@ -802,7 +829,7 @@ local function launchAuto()
     autoMine()
 end
 
-print("HIVE v0.4.3 | " .. name)
+print("HIVE v0.4.4 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")
