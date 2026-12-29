@@ -108,3 +108,10 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 - Completed initial lanes migrate without restarting them. Persist section/lane checkpoints after verified docking; reuse earlier cleared lane segments as transit.
 - Recalculate safe round-trip fuel target for growing distance. Stop on recall, range limit, unavailable route or unloaded chunks.
 - This is not a map-aware building protection system beyond the declared fixed width/Y corridor. Users must reserve that entire expansion corridor.
+
+### v0.6.0 – Mining levels and quarry
+
+- Clearer monitor controls: Mining Y, Shaft start (blocks ahead of dock), and selectable Y presets within registered bounds.
+- STRIP/QUARRY mode selector with square size and inclusive top/bottom Y.
+- Exact quarry cuboid constrained to the registered mining zone; layer-by-layer serpentine excavation and separate layer checkpoints. No expansion or outside-footprint vein excursions in quarry mode.
+- Automatic docking, refuelling, pause, resume and recall remain available for quarry jobs.

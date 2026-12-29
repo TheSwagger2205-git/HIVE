@@ -1,4 +1,4 @@
--- HIVE v0.5.1: bounded strip mining + face-connected vein following.
+-- HIVE v0.6.0: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -11,11 +11,14 @@ if not name then
     os.setComputerLabel(name)
 end
 
-local mode, lengthArg, depthArg, shaftArg, expandArg = ...
-local autoExpand = expandArg == "expand"
+local mode, lengthArg, depthArg, shaftArg, expandArg, quarryShaftArg = ...
+local quarryMode = mode == "quarry"
+local quarryBottom,quarrySize=tonumber(shaftArg),tonumber(expandArg)
+local autoExpand = not quarryMode and expandArg == "expand"
 local shaftOffset = tonumber(shaftArg) or 1
+if quarryMode then shaftOffset=tonumber(quarryShaftArg) or 1 end
 local length, targetY = tonumber(lengthArg), tonumber(depthArg)
-local autoMode = mode == "auto"
+local autoMode = mode == "auto" or quarryMode
 local dockMode = mode == "dock" or autoMode
 local tracked, initialForward, zone, home, gpsMismatch
 local gpsKnown = true
@@ -56,6 +59,7 @@ local function telemetry()
             progress = state.progress, length = state.length, docks = state.docks,
             mine = state.mine, lane = state.lane, lanes = state.lanes,
             segment = state.segment or 0, expanding = autoExpand,
+            kind = state.kind or "strip", layers = state.layers or 0,
             remote = hqID ~= nil, hq = hqID, busy = jobRunning == true
         }, protocol)
         local pos = x and string.format("%d, %d, %d", x, y, z) or "GPS unavailable"
@@ -741,6 +745,107 @@ local function calibrate()
     return true
 end
 
+-- Quarry jobs excavate a precise square, one complete horizontal layer at
+-- a time. No ore-vein excursions or forward expansion in quarry mode.
+local function quarryMine(uMin,uMax,vMin,vMax,hu,hv,fx,fz)
+    local size,bottom,top=quarrySize,quarryBottom,targetY
+    if not size or size<1 or size>32 or size%1~=0 or not bottom or bottom%1~=0
+        or bottom<zone.minY or top>zone.maxY or bottom>top or top-bottom+1>128
+        or size>uMax-uMin+1 or size>vMax-vMin+1 then
+        state.status,state.detail="ZONE_ERROR","Quarry size/depth exceeds registered bounds"
+        return
+    end
+    local vStart=math.max(vMin,math.min(vMax-size+1,hv-math.floor((size-1)/2)))
+    local vEnd,uEnd=vStart+size-1,uMin+size-1
+    local rx,rz=-fz,fx
+    local x1,z1=uMin*fx+vStart*rx,uMin*fz+vStart*rz
+    local x2,z2=uEnd*fx+vEnd*rx,uEnd*fz+vEnd*rz
+    -- Narrow the allowed area to the exact quarry cuboid.
+    zone.minX,zone.maxX=math.min(x1,x2),math.max(x1,x2)
+    zone.minZ,zone.maxZ=math.min(z1,z2),math.max(z1,z2)
+    zone.minY,zone.maxY=bottom,top
+    local checkpointPath="/hive/quarry-progress.dat"
+    local key=table.concat({"quarry-v1",zone.name,top,bottom,size,uMin,vStart,
+        home.x,home.y,home.z,fx,fz},":")
+    local saved=readData(checkpointPath)
+    local nextLayer=0
+    local depth=top-bottom+1
+    if saved and saved.key==key then
+        nextLayer=saved.nextLayer
+        assert(type(nextLayer)=="number" and nextLayer%1==0 and nextLayer>=0
+            and nextLayer<=depth,"Invalid quarry checkpoint")
+    end
+    state.kind,state.layers,state.lanes,state.length="quarry",depth,size,size
+    local limit=turtle.getFuelLimit()
+    local required=2*(uMin-hu+math.abs(home.y-top)+(depth-1)+(size-1)+(size*size-1))+margin+2
+    if limit~="unlimited" and limit<required then
+        state.status,state.detail="RANGE_LIMIT","Quarry exceeds safe fuel capacity"
+        return
+    end
+    fuelGoal=math.max(fuelGoal,512,required)
+    if limit~="unlimited" then fuelGoal=math.min(fuelGoal,limit) end
+    local ok,err
+    if turtle.getFuelLevel()~="unlimited" and turtle.getFuelLevel()<fuelGoal then
+        ok,err=serviceDock()
+        if not ok then state.status,state.detail="DOCK_ERROR",err;return end
+    end
+    local function transit(dir)
+        local readyNow,why=ready()
+        if not readyNow then return false,why end
+        return clearMove(dir)
+    end
+    local function layer(index)
+        state.status,state.detail="DEPLOYING","Clear corridor to quarry"
+        local yes,why
+        for _=1,shaftOffset do
+            yes,why=transit(0);if not yes then return false,why end
+        end
+        local vertical=top<home.y and 5 or 4
+        for _=1,math.abs(top-home.y) do
+            yes,why=transit(vertical);if not yes then return false,why end
+        end
+        for _=1,uMin-hu-shaftOffset-1 do
+            yes,why=transit(0);if not yes then return false,why end
+        end
+        -- Enter the authorized square at the near face. Descend inside the
+        -- quarry, never through an unapproved shaft or outside ground.
+        state.status,state.detail="QUARRYING","Layer Y "..(top-index)
+        yes,why=step(0,false);if not yes then return false,why end
+        for _=1,index do
+            yes,why=step(5,false);if not yes then return false,why end
+        end
+        local lateral=vStart>=hv and 1 or 3
+        for _=1,math.abs(vStart-hv) do
+            yes,why=step(lateral,false);if not yes then return false,why end
+        end
+        for row=1,size do
+            state.lane,state.progress=row,1
+            local dir=row%2==1 and 0 or 2
+            for col=2,size do
+                yes,why=step(dir,false);if not yes then return false,why end
+                state.progress=col
+            end
+            if row<size then
+                yes,why=step(1,false);if not yes then return false,why end
+            end
+        end
+        return true
+    end
+    for index=nextLayer,depth-1 do
+        if recallRequested then
+            state.status,state.detail="RECALLED","Docked; awaiting deployment"
+            saveData(activePath,{active=false});return
+        end
+        state.segment,state.lane,state.progress=index,0,0
+        serviceBaseline=state.docks
+        ok,err=layer(index)
+        if not finishReturn(not ok and (err or "Quarry layer failed") or nil) then return end
+        saveData(checkpointPath,{key=key,nextLayer=index+1})
+    end
+    state.status,state.detail="QUARRY_DONE","Excavated "..size.."x"..size.."x"..depth
+    saveData(activePath,{active=false})
+end
+
 local function autoMine()
     state.mine=zone.name
     -- Marker must be committed before any calibration movement or mission movement.
@@ -769,6 +874,10 @@ local function autoMine()
     end
     if uMin<hu+shaftOffset+1 or hv<vMin or hv>vMax or uMin-hu>512 or math.abs(home.y-targetY)>160 then
         state.status,state.detail="ZONE_ERROR","Mine must be ahead and aligned; clear shaft required"
+        return
+    end
+    if quarryMode then
+        quarryMine(uMin,uMax,vMin,vMax,hu,hv,fx,fz)
         return
     end
     local lanes={}
@@ -954,16 +1063,22 @@ local function validJob(job)
         and job.y%1==0 and job.y>=-64 and job.y<=319
         and type(job.shaft)=="number" and job.shaft%1==0 and job.shaft>=1 and job.shaft<=512
         and (job.expand==nil or type(job.expand)=="boolean")
+        and (job.kind==nil or job.kind=="strip" or (job.kind=="quarry"
+            and type(job.size)=="number" and job.size%1==0 and job.size>=1 and job.size<=32
+            and type(job.bottom)=="number" and job.bottom%1==0 and job.bottom>=-64
+            and job.bottom<=job.y and job.y-job.bottom<128))
 end
 local function runJob(job)
     autoMode,dockMode,jobRunning=true,true,true
     lengthArg,targetY,shaftOffset=job.mine,job.y,job.shaft
-    autoExpand=job.expand==true
+    quarryMode=job.kind=="quarry"
+    quarryBottom,quarrySize=job.bottom,job.size
+    autoExpand=not quarryMode and job.expand==true
     tracked,initialForward,zone,gpsMismatch,dockFailure=nil,nil,nil,nil,nil
     heading,trail,fuelGoal,serviceBaseline=0,{},512,0
     gpsKnown=true
     state={status="STARTING",detail="Preparing mission",ore=0,blocks=0,progress=0,length=0,
-        docks=0,lane=0,lanes=0,segment=0,mine=job.mine}
+        docks=0,lane=0,lanes=0,segment=0,mine=job.mine,kind=quarryMode and "quarry" or "strip"}
     local ok,err=pcall(launchAuto)
     if not ok then state.status,state.detail="RECOVERY",tostring(err) end
     autoMode,dockMode,jobRunning=false,false,false
@@ -1021,7 +1136,7 @@ local function jobLoop()
     end
 end
 
-print("HIVE v0.5.1 | " .. name)
+print("HIVE v0.6.0 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")
@@ -1056,8 +1171,16 @@ elseif autoMode then
     assert(lengthArg and lengthArg:match("^[%w_-]+$") and #lengthArg<=32,
         "Usage: /hive/drone.lua auto MINE Y")
     assert(targetY and targetY%1==0 and targetY>=-64 and targetY<=319,"Specify integer mining Y")
-    assert(not expandArg or expandArg=="expand","Optional final argument must be expand")
-    assert((not shaftArg or tonumber(shaftArg)) and shaftOffset%1==0 and shaftOffset>=1 and shaftOffset<=512,
+    if quarryMode then
+        assert(quarryBottom and quarrySize and quarryBottom%1==0 and quarrySize%1==0
+            and quarryBottom>=-64 and quarryBottom<=targetY and targetY-quarryBottom<128
+            and quarrySize>=1 and quarrySize<=32,"Usage: quarry MINE TOP_Y BOTTOM_Y SIZE [SHAFT_OFFSET]")
+        assert(not quarryShaftArg or tonumber(quarryShaftArg),"Invalid shaft distance")
+    else
+        assert(not expandArg or expandArg=="expand","Optional final argument must be expand")
+        assert(not shaftArg or tonumber(shaftArg),"Invalid shaft distance")
+    end
+    assert(shaftOffset%1==0 and shaftOffset>=1 and shaftOffset<=512,
         "Shaft offset must be an integer from 1 to 512")
     jobRunning=true
     parallel.waitForAll(telemetry,function()

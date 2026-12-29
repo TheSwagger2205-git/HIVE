@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.5.1 — touchscreen fleet management
+## Current version: v0.6.0 — touchscreen fleet management
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -17,6 +17,7 @@ HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed i
 - Dedicated GPS mine registries, dig-free transit corridors, and cuboid-restricted automatic mining
 - Automatic dock GPS registration and saved completed-lane checkpoints
 - Touchscreen mine assignment, deploy, pause, resume, recall and recall-all
+- Strip-mining Y presets and exact-size quarry jobs with top/bottom Y configuration
 - No movement on boot; interrupted mid-lane movement is not automatically recovered
 
 ## Quick start
@@ -181,8 +182,8 @@ Update all three roles: headquarters, each drone, and each mine registry. The mi
 Use a 3×2 (or larger) advanced monitor; the interface needs at least 36×15 characters at text scale 0.5. HQ announces itself as HIVE-HQ on Rednet. An idle drone automatically discovers the HQ and saves its computer ID to `/hive/hq.dat`. Wait for the drone and mine registry to appear, then touch a drone row.
 
 - **MINE>** cycles through online mine registries.
-- **Y ±** sets the mining level inside the selected mine's Y bounds.
-- **Shaft ±** sets the number of clear forward blocks between dock and shaft (default 1).
+- **Mining Y ±** sets the strip-mining level inside the selected mine's Y bounds. LEVEL> cycles presets (-58, -16, 0, 16, 48, 60, 96) that fall within the registered Y bounds.
+- **Shaft start ±** is the number of clear blocks forward from the dock before changing vertical level (default 1). It is not the Y coordinate of the shaft. Touch the label for help.
 - **EXP:ON/OFF** chooses forward-only expansion versus fixed mine boundaries. Default is OFF.
 - **DEPLOY** starts the continuous lane mission from its registered dock; assignment settings are saved on HQ.
 - **PAUSE** stops new outbound movements and digs at a safe checkpoint; it does not interrupt an active turtle operation or the safe return path.
@@ -195,6 +196,29 @@ The HQ shows command acknowledgements. Acknowledgement means the drone accepted 
 Mine bounds limit ordinary excavation by default. Enable **EXP:ON** on the monitor (before DEPLOY) to explicitly authorize forward-only expansion. The drone completes the original zone, then extends its far face in 16-block sections while retaining the original width, Y bounds and near face. It completes all lanes in each section, reuses cleared lanes for transit, and saves each completed lane/section at the dock. An existing v0.5.0 completed-zone checkpoint automatically becomes the starting point for the first new section. It continues until recalled, obstructed, out of loaded chunks, or beyond safe fuel range. An incomplete lane is retried on the next deployment. Only authorize expansion if the entire forward corridor is free of structures you want to preserve; ordinary blocks in future sections are authorized for excavation. Expansion does not force-load chunks or avoid buildings within the approved corridor. Turn EXP:OFF before deployment to restrict mining to the original registered bounds. Use one drone per mine/level with separate corridors until collision avoidance is implemented.
 
 **Network safety:** Pairing is trust-on-first-use with an HQ computer ID, not cryptographic authentication. Rednet packets can be spoofed. Use HIVE only in a trusted world/network. To move a safely docked drone to another HQ, stop it and intentionally delete `/hive/hq.dat` and `/hive/hq.dat.bak`, then boot it with the intended HQ online. Never delete its home or recovery files while it is away.
+
+## Quarry jobs (v0.6)
+
+Select the STRIP/QUARRY button to switch the selected drone's assignment mode. Quarry mode uses these settings:
+
+- **Top Y:** uppermost block layer to excavate (not the air block above).
+- **Bottom Y:** lowest block layer to excavate, inclusive.
+- **Size:** square width and length, from 1×1 to 32×32, limited by the registered mine's horizontal size.
+- **Shaft start:** clear blocks ahead of the dock before changing Y.
+
+The quarry starts at the registered mine's near face as viewed from the dock. Its square is centered on the dock's perpendicular coordinate where possible, clamped within the mine's width. The drone uses the existing clear route to Top Y, enters the square, then excavates each horizontal layer in a serpentine pattern from top to bottom. Maximum depth is 128 layers. Each completed layer is checkpointed after returning to the dock; the interrupted layer is retried on redeployment. Quarry checkpoints are separate from strip-mining checkpoints.
+
+The excavation is precisely bounded: quarry mode does not expand or follow ore veins outside its square. It still refuses protected/unrecognized blocks, known liquid hazards and blocked routes rather than blindly destroying them. It automatically unloads/refuels as required, continues to the bottom Y, and shows QUARRY_DONE when finished. Do not authorize a quarry containing structures or sharing a narrow active drone transit route.
+
+For a direct CLI job (if desired):
+
+```sh
+/hive/drone.lua quarry MINE-01 63 57 5 6
+```
+
+This example excavates 5×5 blocks horizontally from Y=63 through Y=57 inclusive (175 positions), using a shaft six clear blocks ahead of the dock. It requires the registered area to contain that footprint and Y range, with a pre-cleared route to the top layer. The monitor offers the same settings, without typing commands.
+
+To use deeper strip-mining presets, configure the mine registry to include those Y values and manually clear the dedicated shaft/access at each assigned level. Keep separate docks/routes for concurrently operating drones until collision avoidance exists.
 
 ## Updating and stopping
 

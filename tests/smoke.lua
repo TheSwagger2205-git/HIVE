@@ -69,7 +69,7 @@ ok, err = run("controller/startup.lua", {
             events=events+1
             if events==1 then return "rednet_message",42,packet,"HIVE.telemetry.v1" end
             if events==2 then return "rednet_message",9,{type="zone",zone={name="MINE-01",minY=57,maxY=63}},"HIVE.mine.v1" end
-            if events==3 then return "monitor_touch","left",31,14 end -- shaft +5
+            if events==3 then return "monitor_touch","left",32,14 end -- shaft +5
             if events==4 then return "monitor_touch","left",26,16 end -- EXP toggle
             if events==5 then return "monitor_touch","left",1,15 end -- deploy
             if events==6 then return "rednet_message",42,{type="ack",request=commands[1].request,accepted=true,detail="Deploy accepted"},"HIVE.control.v1" end
@@ -77,7 +77,12 @@ ok, err = run("controller/startup.lua", {
             if events==8 then return "monitor_touch","left",12,15 end -- pause
             if events==9 then return "monitor_touch","left",22,15 end -- resume
             if events==10 then return "monitor_touch","left",12,16 end -- recall all
-            if events==11 then tick=16;return "timer",1 end
+            if events==11 then packet.busy=false;packet.status="IDLE";return "rednet_message",42,packet,"HIVE.telemetry.v1" end
+            if events==12 then return "monitor_touch","left",33,12 end -- switch to quarry
+            if events==13 then return "monitor_touch","left",27,13 end -- bottom +1
+            if events==14 then return "monitor_touch","left",32,14 end -- size +4
+            if events==15 then return "monitor_touch","left",1,15 end -- deploy quarry
+            if events==16 then tick=16;return "timer",1 end
             error(sentinel)
         end
     },
@@ -97,8 +102,9 @@ assert(frameContains(frames[1],"Waiting for drones"))
 assert(frameContains(frames[2],"HIVE-001 | IDLE"))
 assert(frameContains(frames[2],"Fuel: 500 | Slots: 1/16"))
 assert(frameContains(frames[3],"Mine: MINE-01"))
-assert(#commands==4 and commands[1].action=="DEPLOY" and commands[1].job.shaft==6 and commands[1].job.y==60 and commands[1].job.expand==true)
+assert(#commands==5 and commands[1].action=="DEPLOY" and commands[1].job.shaft==6 and commands[1].job.y==60 and commands[1].job.expand==true)
 assert(commands[2].action=="PAUSE" and commands[3].action=="RESUME" and commands[4].action=="RECALL")
+assert(commands[5].job.kind=="quarry" and commands[5].job.size==12 and commands[5].job.bottom==58 and not commands[5].job.expand)
 assert(frameContains(frames[#frames],"HIVE-001 | OFFLINE"))
 
 local called
@@ -385,6 +391,11 @@ local function autoTest(options)
         for _,a in ipairs({-3,0,3}) do for c=3,6 do world[key(a,mineY,c)]=nil end end
         world[edgeOre]=nil
     end
+    if options.quarry then
+        for a=-1,1 do for c=3,5 do world[key(a,76,c)]={name="minecraft:stone"} end end
+        world[key(0,76,4)]={name="minecraft:diamond_ore"}
+        world[key(2,76,3)]={name="minecraft:stone"}
+    end
     if options.expand then
         for a=-3,3 do for c=7,22 do world[key(a,mineY,c)]={name="minecraft:stone"} end end
         world[key(4,mineY,8)]={name="minecraft:stone"} -- outside the expansion width
@@ -528,6 +539,8 @@ local function autoTest(options)
             error("Remote mission did not recall")
         end
         ok,err=run("drone/startup.lua",env)
+    elseif options.quarry then
+        ok,err=run("drone/startup.lua",env,"quarry","MINE-01","77","76","3","1")
     else
         ok,err=run("drone/startup.lua",env,"auto","MINE-01",tostring(mineY),options.offset and tostring(options.offset) or "1",options.expand and "expand" or nil)
     end
@@ -538,6 +551,10 @@ local function autoTest(options)
         assert(world[key(4,mineY,8)],"Expansion removed outside-width block")
     else assert(world[edgeStone],"Non-ore boundary block removed") end
     if packet.status=="ZONE_DONE" and dug>0 then assert(not world[edgeOre],"Connected boundary ore was missed") end
+    if options.quarry then
+        assert(world[edgeOre] and world[key(2,76,3)],"Quarry excavated outside its square")
+        for a=-1,1 do for b=76,77 do for c=3,5 do assert(not world[key(a,b,c)],"Quarry left block inside footprint") end end end
+    end
     if options.offset then assert(world["0,76,1"],"Old shaft route was excavated") end
     return packet,dug,moves,disk,serialized,unloaded,waiting
 end
@@ -571,6 +588,10 @@ auto,dug,moves,disk,serialized=autoTest()
 assert(auto.status=="ZONE_DONE")
 auto,dug,moves,disk,serialized=autoTest({expand=true,premined=true,disk=disk,serialized=serialized})
 assert(auto.status=="OUT_OF_BOUNDS" and auto.segment==2 and dug==48,"Migration did not start at the next section")
+auto,dug,moves,disk,serialized=autoTest({quarry=true})
+assert(auto.status=="QUARRY_DONE" and auto.ore==1 and dug==18 and auto.kind=="quarry" and auto.layers==2,"Quarry failed to excavate precise volume")
+local qcheckpoint=serialized[tonumber(disk["/hive/quarry-progress.dat"])]
+assert(qcheckpoint.nextLayer==2,"Quarry checkpoint not committed")
 -- Validate mine registry response and normalized corners.
 local sent
 ok,err=run("mine/startup.lua",{

@@ -1,4 +1,4 @@
--- HIVE v0.5.1 headquarters: touchscreen fleet control.
+-- HIVE v0.6.0 headquarters: touchscreen fleet control.
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
 local monitor = peripheral.find("monitor")
 assert(modem, "No wireless modem attached.")
@@ -43,6 +43,8 @@ local function receive(id, message)
         mine = type(message.mine) == "string" and clean(message.mine):sub(1,32) or nil,
         segment = number(message.segment) and math.max(0,math.floor(message.segment)) or 0,
         expanding = message.expanding == true,
+        kind = message.kind == "quarry" and "quarry" or "strip",
+        layers = number(message.layers) and math.max(0,math.floor(message.layers)) or 0,
         docks = number(message.docks) and math.max(0, math.floor(message.docks)) or 0,
         detail = type(message.detail) == "string" and clean(message.detail):sub(1, 64) or "",
         remote = message.remote == true and message.hq == hqID,
@@ -73,7 +75,11 @@ local function receiveMine(id,msg)
     if type(z.name)~="string" or not z.name:match("^[%w_-]+$") or #z.name>32 then return end
     if not number(z.minY) or not number(z.maxY) or z.minY%1~=0 or z.maxY%1~=0
         or z.minY< -64 or z.maxY>319 or z.minY>z.maxY then return end
-    mines[z.name]={minY=z.minY,maxY=z.maxY,id=id,seen=os.clock()}
+    local maxSize=32
+    if number(z.minX) and number(z.maxX) and number(z.minZ) and number(z.maxZ) then
+        maxSize=math.max(1,math.min(32,z.maxX-z.minX+1,z.maxZ-z.minZ+1))
+    end
+    mines[z.name]={minY=z.minY,maxY=z.maxY,maxSize=maxSize,id=id,seen=os.clock()}
 end
 local function mineNames()
     local names={}
@@ -87,10 +93,11 @@ end
 local function assignment(id)
     local a=assignments[id]
     if type(a)~="table" then
-        a={shaft=1,y=60,expand=false}
+        a={shaft=1,y=60,expand=false,kind="strip",size=8}
         assignments[id]=a
     end
     a.expand=a.expand==true
+    a.kind=a.kind=="quarry" and "quarry" or "strip"
     if not number(a.shaft) or a.shaft%1~=0 or a.shaft<1 or a.shaft>512 then a.shaft=1 end
     local names=mineNames()
     if type(a.mine)~="string" and #names>0 then
@@ -101,6 +108,10 @@ local function assignment(id)
     if not number(a.y) or a.y%1~=0 then a.y=60 end
     local m=mines[a.mine]
     if m then a.y=math.max(m.minY,math.min(m.maxY,a.y)) end
+    if not number(a.size) or a.size%1~=0 then a.size=8 end
+    a.size=math.max(1,math.min(m and m.maxSize or 32,a.size))
+    if not number(a.bottom) or a.bottom%1~=0 then a.bottom=a.y-8 end
+    a.bottom=math.max(m and m.minY or -64,a.y-127,math.min(a.y,a.bottom))
     return a
 end
 local function nextMine(id)
@@ -111,16 +122,41 @@ local function nextMine(id)
     for i,name in ipairs(names) do if a.mine==name then index=i;break end end
     a.mine=names[index%#names+1]
     local m=mines[a.mine];a.y=math.floor((m.minY+m.maxY)/2)
+    a.bottom=math.max(m.minY,a.y-8)
+    a.size=math.min(a.size,m.maxSize)
     persist()
 end
 local function adjust(id,key,delta)
     local a=assignment(id)
     local m=mines[a.mine]
-    if key=="y" then
+    if key=="y" or key=="bottom" then
         if not m then feedback="Select an online mine";return end
-        a.y=math.min(m.maxY,math.max(m.minY,a.y+delta))
-    else a.shaft=math.min(512,math.max(1,a.shaft+delta)) end
+        if key=="y" then
+            a.y=math.min(m.maxY,math.max(m.minY,a.y+delta))
+            a.bottom=math.max(m.minY,a.y-127,math.min(a.y,a.bottom))
+        else
+            a.bottom=math.max(m.minY,a.y-127,math.min(a.y,a.bottom+delta))
+        end
+    elseif key=="size" then
+        a.size=math.max(1,math.min(m and m.maxSize or 32,a.size+delta))
+    else
+        a.shaft=math.min(512,math.max(1,a.shaft+delta))
+        feedback="Shaft start = clear blocks ahead of dock"
+    end
     persist()
+end
+local function preset(id)
+    local a=assignment(id)
+    local m=mines[a.mine]
+    if not m then feedback="Select an online mine";return end
+    local levels={-58,-16,0,16,48,60,96}
+    local eligible={}
+    for _,y in ipairs(levels) do if y>=m.minY and y<=m.maxY then eligible[#eligible+1]=y end end
+    if #eligible==0 then feedback="No presets in this mine; use Mining Y";return end
+    local idx=1
+    for i,y in ipairs(eligible) do if y>a.y then idx=i;break end end
+    a.y=eligible[idx];a.bottom=math.max(m.minY,a.y-127,math.min(a.y,a.bottom))
+    persist();feedback="Mining Y preset: "..a.y
 end
 local function command(id,action)
     local d=drones[id]
@@ -132,7 +168,8 @@ local function command(id,action)
         local a=assignment(id)
         local m=mines[a.mine]
         if not m or os.clock()-m.seen>=timeout then feedback="Select an online mine";return end
-        job={mine=a.mine,y=a.y,shaft=a.shaft,expand=a.expand}
+        job={mine=a.mine,y=a.y,shaft=a.shaft,expand=a.kind=="strip" and a.expand,
+            kind=a.kind,bottom=a.bottom,size=a.size}
     end
     serial=serial+1
     local req=tostring(hqID)..":"..serial
@@ -175,7 +212,7 @@ local function draw()
     for id,d in pairs(drones) do ids[#ids+1]=id;if isLive(d) then online=online+1 end end
     table.sort(ids)
     at(1,1,"HIVE | FLEET CONTROL",colors.lime)
-    at(2,1,"Online: "..online.."/"..#ids.." | v0.5.1")
+    at(2,1,"Online: "..online.."/"..#ids.." | v0.6.0")
     if #ids==0 then at(4,1,"Waiting for drones...",colors.gray);return end
     if width<36 or height<15 then
         at(4,1,"Use a larger advanced monitor",colors.yellow)
@@ -183,7 +220,10 @@ local function draw()
         return
     end
     if not selected or not drones[selected] then selected=ids[1] end
-    local footer=height-10
+    local a=assignment(selected)
+    local quarry=a.kind=="quarry"
+    if quarry and height<17 then at(4,1,"Quarry controls need height 17+",colors.yellow);button(5,1,"STRIP",function()a.kind="strip";persist()end);return end
+    local footer=height-(quarry and 12 or 10)
     local capacity=math.max(1,footer-4)
     local pages=math.ceil(#ids/capacity)
     page=math.max(1,math.min(page,pages))
@@ -198,40 +238,54 @@ local function draw()
         touches[#touches+1]={row=row,left=1,right=width,fn=function()selected=id;feedback="Selected "..d.name end}
     end
     local d=drones[selected]
-    local a=assignment(selected)
     at(footer,1,d.name.." | "..(isLive(d) and d.status or "OFFLINE"),statusColor(d))
     at(footer+1,1,"Fuel: "..tostring(d.fuel).." | Slots: "..d.occupied.."/16")
     at(footer+2,1,"XYZ: "..d.position)
-    at(footer+3,1,"S:"..(d.segment+1).." L:"..d.lane.."/"..d.lanes.." T:"..d.progress.."/"..d.length.." Ore:"..d.ore.." D:"..d.docks)
-    at(footer+4,1,"Mine: "..(a.mine or "None"):sub(1,width-14))
+    at(footer+3,1,(d.kind=="quarry" and ("Layer:"..(d.segment+1).."/"..d.layers.." Row:") or ("S:"..(d.segment+1).." L:"))..d.lane.."/"..d.lanes.." T:"..d.progress.."/"..d.length.." Ore:"..d.ore.." D:"..d.docks)
+    at(footer+4,1,"Mine: "..(a.mine or "None"):sub(1,math.max(1,width-23)))
+    button(footer+4,width-15,quarry and "QUARRY" or "STRIP",function()
+        a.kind=quarry and "strip" or "quarry";persist()
+        feedback=a.kind=="quarry" and "Quarry: exact square; no expansion" or "Strip mining selected"
+    end,colors.info or colors.cyan)
     button(footer+4,width-6,"MINE>",function()nextMine(selected)end)
-    at(footer+5,1,"Y: "..a.y)
-    button(footer+5,13,"-8",function()adjust(selected,"y",-8)end)
-    button(footer+5,19,"-1",function()adjust(selected,"y",-1)end)
-    button(footer+5,25,"+1",function()adjust(selected,"y",1)end)
-    button(footer+5,31,"+8",function()adjust(selected,"y",8)end)
-    at(footer+6,1,"Shaft: "..a.shaft)
-    button(footer+6,13,"-5",function()adjust(selected,"shaft",-5)end)
-    button(footer+6,19,"-1",function()adjust(selected,"shaft",-1)end)
-    button(footer+6,25,"+1",function()adjust(selected,"shaft",1)end)
-    button(footer+6,31,"+5",function()adjust(selected,"shaft",5)end)
-    button(footer+7,1,"DEPLOY",function()command(selected,"DEPLOY")end,colors.lime)
-    button(footer+7,12,"PAUSE",function()command(selected,"PAUSE")end,colors.yellow)
-    button(footer+7,22,"RESUME",function()command(selected,"RESUME")end,colors.lime)
-    button(footer+8,1,"RECALL",function()command(selected,"RECALL")end,colors.orange)
-    button(footer+8,12,"RECALL ALL",function()
+    local function adjustRow(row,label,value,key,large)
+        at(row,1,label..value)
+        button(row,17,"-"..large,function()adjust(selected,key,-large)end)
+        button(row,22,"-1",function()adjust(selected,key,-1)end)
+        button(row,27,"+1",function()adjust(selected,key,1)end)
+        button(row,32,"+"..large,function()adjust(selected,key,large)end)
+    end
+    adjustRow(footer+5,quarry and "Top Y: " or "Mining Y: ",a.y,"y",8)
+    if not quarry then
+        if width>=44 then button(footer+5,37,"LEVEL>",function()preset(selected)end)
+        else touches[#touches+1]={row=footer+5,left=1,right=15,fn=function()preset(selected)end} end
+    end
+    adjustRow(footer+6,"Shaft start:",a.shaft.."b","shaft",5)
+    touches[#touches+1]={row=footer+6,left=1,right=15,fn=function()feedback="Shaft start = clear blocks ahead of dock" end}
+    if quarry then
+        adjustRow(footer+7,"Bottom Y: ",a.bottom,"bottom",8)
+        adjustRow(footer+8,"Size: ",a.size.."x"..a.size,"size",4)
+    end
+    local deployRow=footer+(quarry and 9 or 7)
+    button(deployRow,1,"DEPLOY",function()command(selected,"DEPLOY")end,colors.lime)
+    button(deployRow,12,"PAUSE",function()command(selected,"PAUSE")end,colors.yellow)
+    button(deployRow,22,"RESUME",function()command(selected,"RESUME")end,colors.lime)
+    button(deployRow+1,1,"RECALL",function()command(selected,"RECALL")end,colors.orange)
+    button(deployRow+1,12,"RECALL ALL",function()
         local count=0
         for id,drone in pairs(drones) do
             if isLive(drone) and drone.remote and drone.busy then command(id,"RECALL");count=count+1 end
         end
         feedback="Recall requested for "..count.." active drones"
     end,colors.orange)
-    button(footer+8,26,a.expand and "EXP:ON" or "EXP:OFF",function()
-        a.expand=not a.expand;persist()
-        feedback=a.expand and "Expansion ON: forward corridor authorized" or "Expansion OFF: fixed mine bounds"
-    end,a.expand and colors.lime or colors.gray)
-    at(footer+9,1,d.detail~="" and d.detail or ("ID: "..selected),colors.lightGray)
-    at(footer+10,1,feedback,colors.yellow)
+    if not quarry then
+        button(deployRow+1,26,a.expand and "EXP:ON" or "EXP:OFF",function()
+            a.expand=not a.expand;persist()
+            feedback=a.expand and "Expansion ON: forward corridor authorized" or "Expansion OFF: fixed mine bounds"
+        end,a.expand and colors.lime or colors.gray)
+    end
+    at(deployRow+2,1,d.detail~="" and d.detail or ("ID: "..selected),colors.lightGray)
+    at(deployRow+3,1,feedback,colors.yellow)
 end
 
 print("HIVE headquarters online. Touch the monitor to control drones.")
