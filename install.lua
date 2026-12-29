@@ -1,4 +1,4 @@
--- HIVE v0.6.1 installer
+-- HIVE v0.7.0 installer
 local args = {...}
 local role = args[1]
 local base = "https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/"
@@ -29,6 +29,10 @@ elseif role == "mine" then
         assert(n and n == math.floor(n) and math.abs(n) < math.huge,
             "Mine requires six integer coordinates: NAME X1 Y1 Z1 X2 Y2 Z2")
         launchArgs[#launchArgs + 1] = tostring(n)
+    end
+    if args[9] then
+        assert(args[9]=="entrance" and ({north=true,south=true,east=true,west=true})[args[10]],"Append entrance north|south|east|west")
+        launchArgs[8],launchArgs[9]=args[9],args[10]
     end
 elseif role == "drone" and not turtle then
     error("Install the drone role on a turtle.", 0)

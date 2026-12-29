@@ -121,3 +121,11 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 - Touchscreen mine editor with inclusive X/Y/Z min/max, fast minimum Y shortcut, save/cancel and automatic mine names.
 - HQ persists mine definitions and answers zone requests from paired drones. Legacy registries can be imported and turned off afterward.
 - Active mission bounds remain immutable; new assignments use saved bounds upon redeploy.
+
+### v0.7.0 – Bedrock, independent quarry, shared passages
+
+- Remove artificial 128-layer and 160-block depth caps; retain world bounds and fuel reserve.
+- Independent square quarry by dock heading/distance, top/bottom Y and size, with per-column checkpoints and bedrock-aware stopping.
+- GPS mine-computer entrance marker; import the shared shaft into HQ. Docks on a row may use the same shaft at separate mining levels.
+- Downward excavation restricted to the designated vertical shaft column. Horizontal access and all return paths remain dig-free.
+- Persisted HQ shaft passage locks with WAIT_ENTRY, acquire before transit, release inside mining level or after verified docking. No automatic expiry for stranded drones. Full mine-level collision avoidance and restart recovery remain future work.

@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.6.1 — headquarters mine configuration
+## Current version: v0.7.0 — shared entrances, self-excavating shafts and bedrock quarry
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -14,10 +14,10 @@ HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed i
 - Explicit bounded strip-mining missions, optional descent to a target Y, and face-connected ore scanning
 - Breadcrumb return, fuel reserve, and early inventory stop
 - Optional docking mode with cargo unloading, refuelling, and resuming an interrupted mining trip
-- HQ-managed mine registries (optional standalone legacy registry), dig-free transit corridors, and cuboid-restricted automatic mining
+- HQ-managed mine registries, shared GPS entrances, protected horizontal transit, and cuboid-restricted automatic mining
 - Automatic dock GPS registration and saved completed-lane checkpoints
 - Touchscreen mine assignment, deploy, pause, resume, recall and recall-all
-- Strip-mining Y presets and exact-size quarry jobs with top/bottom Y configuration
+- Full Overworld Y range, independent quarry jobs up to 32×32, and per-column bedrock stops
 - No movement on boot; interrupted mid-lane movement is not automatically recovered
 
 ## Quick start
@@ -84,7 +84,7 @@ This scans connected ores beside the tunnel at its current Y and returns to the 
 /hive/drone.lua mine 8 60
 ```
 
-The optional Y must be at or below your current position, and no more than 160 blocks lower. Use a disposable test area, not your docking bay. Length is capped at 64; vein exploration follows exposed, face-connected ores without a fixed depth or block-count cap, subject to return fuel, inventory, docking and route safety. It only detects exposed, face-connected ores, including many modded ores via common tags and name fallback. It cannot find all hidden or unusually untagged ores.
+The optional Y must be at or below your current position and within the supported build range (-64 to 319). Fuel and safe return distance still apply. Use a disposable test area, not your docking bay. Length is capped at 64; vein exploration follows exposed, face-connected ores without a fixed depth or block-count cap, subject to return fuel, inventory, docking and route safety. It only detects exposed, face-connected ores, including many modded ores via common tags and name fallback. It cannot find all hidden or unusually untagged ores.
 
 The turtle refuses unrecognized tunnel blocks, known fluids, bedrock and waterlogged blocks; this is not a guarantee against liquids, falling blocks, or player-built structures made from natural blocks. It conserves a 12-move fuel buffer and stops outbound activity with 15 occupied inventory slots. It returns along the successful-movement trail without digging on the way home; a blocked return requires manual recovery. No resources are discarded.
 
@@ -138,18 +138,18 @@ These are EXAMPLE coordinates, not your actual world. Set X/Y/Z corners to the e
 
 ### Safe transit example
 
-For the example above, a dock at **100,70,100 facing south (+Z)** is aligned with the zone. Keep these passage blocks empty before deployment:
+For the example above, a dock at **100,70,100 facing south (+Z)** is aligned with the zone. Keep the horizontal passage blocks empty before deployment; the marked vertical shaft can excavate itself:
 
 - Departure: 100,70,101.
 - Vertical shaft: X=100, Z=101, from Y=70 down to Y=60.
 - Horizontal corridor at Y=60: X=100, Z=102 through 109.
 - First authorized mining block: 100,60,110.
 
-The drone moves through existing corridors only; it refuses to dig transit blocks. It enters the near side of the zone, excavates a header inside the zone and creates longitudinal tunnels every three blocks, including the last edge lane if necessary. It checks GPS before every dig and mining move. Ordinary excavation remains restricted to the registered cuboid, while a face-connected ore vein may be followed beyond any X/Y/Z boundary. Outside the zone, only recognized ores may be dug; ordinary blocks are not mined to reach hidden ore. User-placed ore can also be mined if connected.
+The drone refuses to dig horizontal transit blocks. Since v0.7.0 it may excavate downward inside the designated one-block shaft column, stopping at protected blocks or bedrock. It enters the near side of the zone, excavates a header inside the zone and creates longitudinal tunnels every three blocks, including the last edge lane if necessary. It checks GPS before every dig and mining move. Ordinary excavation remains restricted to the registered cuboid, while a face-connected ore vein may be followed beyond any X/Y/Z boundary. Outside the zone, recognized ore veins and the explicitly designated vertical shaft are the only excavation exceptions; ordinary blocks are not mined to reach hidden ore. User-placed ore can also be mined if connected.
 
 The v0.4.2 ore algorithm revision restarts existing completed-lane checkpoints once so it can revisit old tunnels and collect eligible ore. The initial fuel target includes a small vein allowance, and docking raises it as a long vein requires more return/replay fuel, up to turtle fuel capacity. No additional chunks are force-loaded; keep vein excursions loaded or recover manually if necessary.
 
-The zone must be directly ahead of the dock relative to its registered facing, spanning the dock's perpendicular coordinate. Mining begins at least two blocks ahead, with up to 512 blocks of forward transit and 160 blocks of vertical transit. The example uses a downward shaft; an upward clear shaft is also supported. No digging occurs in the access corridor.
+The zone must be ahead of the dock relative to its registered facing, spanning the shaft's perpendicular coordinate. Mining begins at least two blocks ahead, with up to 512 blocks of horizontal access distance. Downward shafts may excavate from the designated entry to the selected level, anywhere in the supported Y range subject to fuel. Upward travel and horizontal access remain dig-free.
 
 ### Plug-and-play drone
 
@@ -161,7 +161,7 @@ On the turtle, stop idle telemetry with Ctrl+T, then run:
 /hive/drone.lua auto MINE-01 60
 ```
 
-Optionally append a shaft offset to the command: `/hive/drone.lua auto MINE-01 60 6` travels six clear blocks straight ahead of the dock before changing Y instead of the default one block. The shaft must be before the near edge of the authorized zone. All of these access blocks must already be clear.
+Optionally append a shaft offset to the command: `/hive/drone.lua auto MINE-01 60 6` travels six clear blocks straight ahead of the dock before changing Y instead of the default one block. The shaft must be before the near edge of the authorized zone. The horizontal access blocks must already be clear. The shaft column is explicitly authorized for downward excavation; place it away from every structure.
 
 The drone repeatedly excavates one lane, returns, unloads and refuels, saves a completed-lane checkpoint, and launches the next lane. It also services itself mid-lane as needed. When there are no more lanes it stays docked and reports ZONE_DONE. It does not start a new lane after a mission failure. Assign one drone per mine and Y level for now; automatic area reservations between drones are not implemented. Choose separated Y bands if several levels use overlapping cuboids, because vein excursions can span several blocks.
 
@@ -183,7 +183,7 @@ Use a 3×2 (or larger) advanced monitor; the interface needs at least 36×15 cha
 
 - **MINE>** cycles through HQ-managed and online legacy mines.
 - **Mining Y ±** sets the strip-mining level inside the selected mine's Y bounds. LEVEL> cycles presets (-58, -16, 0, 16, 48, 60, 96) that fall within the registered Y bounds.
-- **Shaft start ±** is the number of clear blocks forward from the dock before changing vertical level (default 1). It is not the Y coordinate of the shaft. Touch the label for help.
+- **Shaft start ±** is the number of clear blocks forward from the dock before changing vertical level (default 1). It is not the Y coordinate of the shaft. Touch the label for help. A GPS-marked mine instead displays its shared entrance and ignores this per-drone setting.
 - **EXP:ON/OFF** chooses forward-only expansion versus fixed mine boundaries. Default is OFF.
 - **DEPLOY** starts the continuous lane mission from its registered dock; assignment settings are saved on HQ.
 - **PAUSE** stops new outbound movements and digs at a safe checkpoint; it does not interrupt an active turtle operation or the safe return path.
@@ -193,32 +193,42 @@ Use a 3×2 (or larger) advanced monitor; the interface needs at least 36×15 cha
 
 The HQ shows command acknowledgements. Acknowledgement means the drone accepted the request, not that it has finished acting. If GPS is lost while the turtle is mining, recall may wait for a verified GPS fix before it can continue safely. If movement is blocked, the status reports the issue; recover manually if necessary. After an interrupted or recalled lane, re-deploying the same mine/level retries the unfinished lane from the beginning and skips completed checkpoints for the most recent matching assignment (changing mine or level begins a new checkpoint plan).
 
-Mine bounds limit ordinary excavation by default. Enable **EXP:ON** on the monitor (before DEPLOY) to explicitly authorize forward-only expansion. The drone completes the original zone, then extends its far face in 16-block sections while retaining the original width, Y bounds and near face. It completes all lanes in each section, reuses cleared lanes for transit, and saves each completed lane/section at the dock. An existing v0.5.0 completed-zone checkpoint automatically becomes the starting point for the first new section. It continues until recalled, obstructed, out of loaded chunks, or beyond safe fuel range. An incomplete lane is retried on the next deployment. Only authorize expansion if the entire forward corridor is free of structures you want to preserve; ordinary blocks in future sections are authorized for excavation. Expansion does not force-load chunks or avoid buildings within the approved corridor. Turn EXP:OFF before deployment to restrict mining to the original registered bounds. Use one drone per mine/level with separate corridors until collision avoidance is implemented.
+Mine bounds limit ordinary excavation by default. Enable **EXP:ON** on the monitor (before DEPLOY) to explicitly authorize forward-only expansion. The drone completes the original zone, then extends its far face in 16-block sections while retaining the original width, Y bounds and near face. It completes all lanes in each section, reuses cleared lanes for transit, and saves each completed lane/section at the dock. An existing v0.5.0 completed-zone checkpoint automatically becomes the starting point for the first new section. It continues until recalled, obstructed, out of loaded chunks, or beyond safe fuel range. An incomplete lane is retried on the next deployment. Only authorize expansion if the entire forward corridor is free of structures you want to preserve; ordinary blocks in future sections are authorized for excavation. Expansion does not force-load chunks or avoid buildings within the approved corridor. Turn EXP:OFF before deployment to restrict mining to the original registered bounds. Use one drone per mine/level. GPS-marked strip mines coordinate shared shaft transit with HQ; different entrances and independent quarry paths must still be kept separate.
 
 **Network safety:** Pairing is trust-on-first-use with an HQ computer ID, not cryptographic authentication. Rednet packets can be spoofed. Use HIVE only in a trusted world/network. To move a safely docked drone to another HQ, stop it and intentionally delete `/hive/hq.dat` and `/hive/hq.dat.bak`, then boot it with the intended HQ online. Never delete its home or recovery files while it is away.
 
-## Quarry jobs (v0.6)
+## Independent quarry jobs (v0.7)
 
-Select the STRIP/QUARRY button to switch the selected drone's assignment mode. Quarry mode uses these settings:
+Select STRIP/QUARRY on the fleet monitor. No mine selection or standalone registry is required:
 
-- **Top Y:** uppermost block layer to excavate (not the air block above).
-- **Bottom Y:** lowest block layer to excavate, inclusive.
-- **Size:** square width and length, from 1×1 to 32×32, limited by the registered mine's horizontal size.
-- **Shaft start:** clear blocks ahead of the dock before changing Y.
+- **Top Y:** uppermost block layer to excavate (not the air block above); at or below dock Y.
+- **Bottom Y:** lowest layer, inclusive. Use **-64** for bedrock mode, or choose a shallower stop. The full supported Y range is available.
+- **Size:** square width and length, from 1×1 to 32×32.
+- **Quarry start:** distance from the registered docking block to the near edge of the square, in blocks ahead along the registered facing. Minimum 2. The square is centered laterally on the dock's heading (for even sizes, one extra block to the right).
 
-The quarry starts at the registered mine's near face as viewed from the dock. Its square is centered on the dock's perpendicular coordinate where possible, clamped within the mine's width. The drone uses the existing clear route to Top Y, enters the square, then excavates each horizontal layer in a serpentine pattern from top to bottom. Maximum depth is 128 layers. Each completed layer is checkpointed after returning to the dock; the interrupted layer is retried on redeployment. Quarry checkpoints are separate from strip-mining checkpoints.
+Build the dock facing the intended excavation, away from structures. Keep the approach clear at dock height; if Top Y is below the dock, also keep the space directly above that first quarry block clear. The drone enters only the approved cuboid and excavates individual columns from top to bottom. At bedrock it stops that column, returns safely and continues the next column. It never digs bedrock or tries to tunnel beneath it. Each finished column is checkpointed after docking; it automatically unloads and refuels as needed. Unexpected non-natural blocks, liquids, or blocked returns stop the job. A successful completion reports QUARRY_DONE.
 
-The excavation is precisely bounded: quarry mode does not expand or follow ore veins outside its square. It still refuses protected/unrecognized blocks, known liquid hazards and blocked routes rather than blindly destroying them. It automatically unloads/refuels as required, continues to the bottom Y, and shows QUARRY_DONE when finished. Do not authorize a quarry containing structures or sharing a narrow active drone transit route.
-
-For a direct CLI job (if desired):
+Example direct CLI job (standalone quarry):
 
 ```sh
-/hive/drone.lua quarry MINE-01 63 57 5 6
+/hive/drone.lua quarry - 76 -64 5 6
 ```
 
-This example excavates 5×5 blocks horizontally from Y=63 through Y=57 inclusive (175 positions), using a shaft six clear blocks ahead of the dock. It requires the registered area to contain that footprint and Y range, with a pre-cleared route to the top layer. The monitor offers the same settings, without typing commands.
+This authorizes a 5×5 square starting six blocks ahead of the dock, from Y=76 to Y=-64. Choose a safe area before deployment. The older `quarry MINE-01 TOP BOTTOM SIZE SHAFT_OFFSET` command remains available for legacy registered layer jobs, but monitor deployments use independent columns. Legacy checkpoints are separate by plan key and will not be mistaken for column checkpoints.
 
-To use deeper strip-mining presets, configure the mine registry to include those Y values and manually clear the dedicated shaft/access at each assigned level. Keep separate docks/routes for concurrently operating drones until collision avoidance exists.
+## Shared GPS shaft entrances (v0.7)
+
+A mine-registry computer can mark a shaft. Put it immediately beside the intended one-block entrance, with a wireless modem and working GPS. The optional installer arguments are `entrance north|south|east|west`: direction **from the computer to the shaft**, not the turtle's heading. For example, a computer at (717,77,-4917) and a shaft at (716,77,-4917):
+
+```sh
+wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.lua mine MINE-01 713 -64 -4916 719 63 -4901 entrance west
+```
+
+These are example/test-world coordinates; change them for your own mine. On HQ open **MINES**, select the mine, touch **GPS** if HQ already has a saved definition, then **SAVE**. This imports the entrance along with the configured bounds. The marker may then be powered off; HQ stores its coordinate. GPS hosts still run. Drones ignore their manual Shaft start when this mine has an entrance.
+
+Place separate docking bays on an aligned row facing the mine (same heading). Each drone moves one block ahead, sideways toward the shared shaft, then forward to its column. If the entrance is at a different Y, the path to the entrance Y must already be clear. It excavates only downward in that exact column to its assigned mining level. Leave the horizontal path from the shaft to the near face clear at each level. The user must authorize safe terrain in the shaft itself: no built floors or structures within its vertical column.
+
+HQ grants one passage owner per shaft X/Z. Drones wait in WAIT_ENTRY until the passage is available, release it after entering the mining level, and reacquire it before returning; mid-mission unloading also reserves passage until replay reaches the mining area. Assign different separated Y levels to drones sharing an entrance; this is transit coordination, not full collision avoidance in mines or at other crossing routes. Shared passage ownership is persisted and does not time out if a drone disappears. If an owner goes offline in transit, recover it manually to its registered dock; a subsequent mission can reclaim its own lock. Never delete `/hive/entrances.dat` or its backup unless every associated drone is verified safely docked and the passage is clear.
 
 ## Updating and stopping
 
@@ -274,5 +284,5 @@ Update HQ and drones together. Leave any old mine registry running until its bou
 - **NEW** starts an automatically named mine from a registered docking position. The initial draft is not deployable: set both corners away from all base structures. Saving rejects inverted or oversized bounds and zones containing a known registered dock.
 - After saving an imported mine, its standalone registry may be shut down. Paired drones ask HQ for its saved definition first; an explicit missing-name reply permits fallback to an external registry.
 - Recall active drones and wait for them to reach the dock before changing their assignments. Active missions keep their original boundary snapshots; changed boundaries reset their lane/layer plan at the next launch.
-- GPS hosts still need to run. The shaft and transit corridor must be clear all the way to the selected level, and the zone must be away from structures. The editor does not automatically verify terrain or chunk loading.
+- GPS hosts still need to run. The horizontal approach and any upward transit must be clear, and both the designated downward shaft and zone must be away from structures. The editor does not automatically verify terrain or chunk loading.
 - HQ persists the definitions in `/hive/mines.dat`. Mines are available immediately after an HQ restart.

@@ -59,6 +59,7 @@ local controllerPeripheral = {
 }
 local events,commands = 0,{}
 local zoneReply
+local entryReplies={}
 local hqDisk,hqSerialized={},{}
 local function cloneHQ(v)
     if type(v)~="table" then return v end
@@ -88,12 +89,17 @@ ok, err = run("controller/startup.lua", {
             if events==13 then return "monitor_touch","left",27,13 end -- bottom +1
             if events==14 then return "monitor_touch","left",32,14 end -- size +4
             if events==15 then return "monitor_touch","left",1,15 end -- deploy quarry
-            if events==16 then return "monitor_touch","left",42,1 end -- mines
-            if events==17 then return "monitor_touch","left",1,11 end -- Y min -64
-            if events==18 then return "monitor_touch","left",15,11 end -- save
-            if events==19 then return "rednet_message",42,{type="zone_request",name="MINE-01"},"HIVE.mine.v1" end
-            if events==20 then return "monitor_touch","left",42,1 end -- fleet
-            if events==21 then tick=16;return "timer",1 end
+            if events==16 then return "rednet_message",9,{type="zone",zone={name="MINE-01",minX=700,maxX=731,minY=57,maxY=63,minZ=-4916,maxZ=-4885,entryX=716,entryY=77,entryZ=-4917}},"HIVE.mine.v1" end
+            if events==17 then return "monitor_touch","left",42,1 end -- mines
+            if events==18 then return "monitor_touch","left",1,11 end -- Y min -64
+            if events==19 then return "monitor_touch","left",15,11 end -- save
+            if events==20 then return "rednet_message",42,{type="zone_request",name="MINE-01"},"HIVE.mine.v1" end
+            if events==21 then return "monitor_touch","left",42,1 end -- fleet
+            if events==22 then return "rednet_message",42,{type="acquire",key="716:-4917",token="a"},"HIVE.entry.v1" end
+            if events==23 then return "rednet_message",43,{type="acquire",key="716:-4917",token="b"},"HIVE.entry.v1" end
+            if events==24 then return "rednet_message",42,{type="release",key="716:-4917",token="a"},"HIVE.entry.v1" end
+            if events==25 then return "rednet_message",43,{type="acquire",key="716:-4917",token="b"},"HIVE.entry.v1" end
+            if events==26 then tick=16;return "timer",1 end
             error(sentinel)
         end
     },
@@ -103,6 +109,7 @@ ok, err = run("controller/startup.lua", {
         host=function(protocol,name)assert(protocol=="HIVE.control.v1" and name=="HIVE-HQ")end,
         broadcast=function(msg,protocol)assert(protocol=="HIVE.mine.v1" and msg.type=="discover")end,
         send=function(id,msg,protocol)
+            if protocol=="HIVE.entry.v1" then entryReplies[#entryReplies+1]=msg;return true end
             assert(id==42)
             if protocol=="HIVE.mine.v1" then zoneReply=msg else assert(protocol=="HIVE.control.v1");commands[#commands+1]=msg end
             return true
@@ -130,9 +137,11 @@ assert(frameContains(frames[2],"Fuel: 500 | Slots: 1/16"))
 assert(frameContains(frames[3],"Mine: MINE-01"))
 assert(#commands==5 and commands[1].action=="DEPLOY" and commands[1].job.shaft==6 and commands[1].job.y==60 and commands[1].job.expand==true)
 assert(commands[2].action=="PAUSE" and commands[3].action=="RESUME" and commands[4].action=="RECALL")
-assert(commands[5].job.kind=="quarry" and commands[5].job.size==12 and commands[5].job.bottom==58 and not commands[5].job.expand)
+assert(commands[5].job.kind=="quarry" and commands[5].job.size==12 and commands[5].job.bottom==53 and commands[5].job.independent and commands[5].job.mine==nil and not commands[5].job.expand)
 assert(frameContains(frames[#frames],"HIVE-001 | OFFLINE"))
-assert(zoneReply and zoneReply.type=="zone" and zoneReply.zone.minY==-64 and zoneReply.zone.maxY==63)
+assert(#entryReplies==4 and entryReplies[1].granted and not entryReplies[2].granted and entryReplies[3].granted and entryReplies[4].granted)
+assert(hqSerialized[tonumber(hqDisk["/hive/entrances.dat"])]["716:-4917"].id==43)
+assert(zoneReply and zoneReply.type=="zone" and zoneReply.zone.minY==-64 and zoneReply.zone.maxY==63 and zoneReply.zone.entryX==716 and zoneReply.zone.entryZ==-4917)
 assert(hqSerialized[tonumber(hqDisk["/hive/mines.dat"])]["MINE-01"].minY==-64)
 
 local called
@@ -391,8 +400,9 @@ assert(dock.status=="COMPLETE" and moves==6 and unloaded==2)
 -- Automatic mine tests: GPS-bounded digs, dig-free transit, lane persistence.
 local function autoTest(options)
     options=options or {}
-    local x,y,z,heading=0,77,0,0
-    local fuel,supply,selected=0,64,1
+    local homeX,homeY=options.shared and (options.sharedX or 2) or 0,options.deepStrip and 120 or 77
+    local x,y,z,heading=homeX,homeY,0,0
+    local fuel,supply,selected=0,(options.independent or options.deepStrip) and 20000 or 64,1
     local cargo,world={},{}
     local disk,serialized=options.disk or {}, options.serialized or {}
     local sequence=#serialized
@@ -400,13 +410,22 @@ local function autoTest(options)
     local waiting,lookupCalls,inMission=0,0,false
     local acks,remotePaused={},false
     local zoneRequestTo=9
+    local entryMsg,sharedHeld=nil,false
     local zone={name="MINE-01",minX=-3,maxX=3,minY=76,maxY=78,minZ=3,maxZ=6}
     local mineY=77
+    local qSize,qTop,qBottom,qStart=2,76,-64,3
+    if options.shared then
+        zone.entryX,zone.entryY,zone.entryZ=0,77,2
+        zone.minY,zone.maxY,mineY=74,76,75
+        sequence=sequence+1;serialized[sequence]={id=11};disk["/hive/hq.dat"]=tostring(sequence)
+    end
+    if options.deepStrip then zone.minY,zone.maxY,mineY=-64,-59,-59 end
+    if options.independent then zone.minX,zone.maxX,zone.minY,zone.maxY,zone.minZ,zone.maxZ=-1,0,qBottom,qTop,qStart,qStart+qSize-1 end
     local unloadedAt=options.expand and 23 or (options.unloaded and 5 or nil)
     if options.offset then zone.minZ,zone.maxZ,zone.minY,zone.maxY,mineY=7,10,74,76,75 end
     local function key(a,b,c)return a..","..b..","..c end
-    world["0,78,0"]={name="minecraft:chest"}
-    world["0,76,0"]={name="minecraft:chest"}
+    world[key(homeX,homeY+1,0)]={name="minecraft:chest"}
+    world[key(homeX,homeY-1,0)]={name="minecraft:chest"}
     for a=-3,3 do
         for c=zone.minZ,zone.maxZ do world[key(a,mineY,c)]={name="minecraft:stone"} end
     end
@@ -425,6 +444,16 @@ local function autoTest(options)
         world[key(0,76,4)]={name="minecraft:diamond_ore"}
         world[key(2,76,3)]={name="minecraft:stone"}
     end
+    if options.independent then
+        -- Clear air above footprint, then a 141-layer quarry with staggered bedrock.
+        world={}
+        world[key(homeX,homeY+1,0)]={name="minecraft:chest"};world[key(homeX,homeY-1,0)]={name="minecraft:chest"}
+        for a=-1,0 do for c=3,4 do for b=qBottom,qTop do world[key(a,b,c)]={name="minecraft:stone"} end
+            world[key(a,-64+(a+1)+(c-3),c)]={name="minecraft:bedrock"}
+        end end
+        world[key(1,76,3)]={name="minecraft:stone"};world[key(0,75,5)]={name="minecraft:stone"}
+        world[key(0,0,3)]={name="minecraft:diamond_ore"}
+    end
     if options.expand then
         for a=-3,3 do for c=7,22 do world[key(a,mineY,c)]={name="minecraft:stone"} end end
         world[key(4,mineY,8)]={name="minecraft:stone"} -- outside the expansion width
@@ -432,9 +461,14 @@ local function autoTest(options)
     if options.longVein then
         for a=5,33 do world[key(a,mineY,zone.minZ+1)]={name="minecraft:diamond_ore"} end
     end
+    if options.shared then
+        world[key(0,76,2)]={name="minecraft:stone"};world[key(0,75,2)]={name=options.shaftBedrock and "minecraft:bedrock" or "minecraft:stone"}
+        world[key(1,76,2)]={name="minecraft:stone"}
+    end
+    if options.deepStrip then for b=mineY,homeY-1 do world[key(0,b,1)]={name="minecraft:stone"} end end
     if options.offset then world["0,76,1"]={name="minecraft:stone"} end
     if options.blocked then world["0,77,2"]={name="minecraft:stone"} end
-    local function atDock()return x==0 and y==77 and z==0 end
+    local function atDock()return x==homeX and y==homeY and z==0 end
     local function nextPos(dir)
         if dir==4 then return x,y+1,z end
         if dir==5 then return x,y-1,z end
@@ -451,10 +485,12 @@ local function autoTest(options)
         local a,b,c=nextPos(dir)
         local k=key(a,b,c)
         if not world[k] then return false,"No block" end
+        assert(world[k].name~="minecraft:bedrock","Attempted to dig bedrock")
         assert(not (options.loseGPS and z>=3 and waiting<2),"Dug while GPS was unavailable")
         local inside=a>=zone.minX and a<=zone.maxX and b>=zone.minY and b<=zone.maxY
             and c>=zone.minZ and c<=zone.maxZ
-        assert(inside or world[k].name:match("_ore$"),"Dug non-ore outside authorized zone")
+        local authorizedShaft=(options.shared and a==0 and c==2 or options.deepStrip and a==0 and c==1) and b>=mineY and b<homeY
+        assert(inside or authorizedShaft or world[k].name:match("_ore$"),"Dug non-ore outside authorized zone/shaft")
         if options.expand and not world[k].name:match("_ore$") then
             assert(a>=-3 and a<=3 and b>=76 and b<=78 and c>=3,"Expansion changed width or near face")
         end
@@ -468,6 +504,7 @@ local function autoTest(options)
         if unloadedAt and c>=unloadedAt then return false,"Cannot leave loaded world" end
         if fuel<=0 or inspect(dir) then return false,"Blocked or no fuel" end
         x,y,z=a,b,c;fuel=fuel-1;moves=moves+1
+        if options.shared and z==2 and y~=homeY then assert(x==0 and sharedHeld,"Did not use locked shared shaft") end
         if options.remote then coroutine.yield("move") end
         return true
     end
@@ -504,16 +541,22 @@ local function autoTest(options)
         rednet={
             open=function()end,lookup=function(protocol,name)
                 if protocol=="HIVE.control.v1" then assert(name=="HIVE-HQ");return 11 end
+                assert(not options.independent,"Independent quarry queried a mine")
                 assert(name=="MINE-01");lookupCalls=lookupCalls+1
                 if options.registryDelay and lookupCalls<=2 then return nil end
                 return 9
             end,
             send=function(id,msg,protocol)
                 if protocol=="HIVE.control.v1" then acks[#acks+1]=msg
-                elseif protocol=="HIVE.mine.v1" then zoneRequestTo=id end
+                elseif protocol=="HIVE.mine.v1" then assert(not options.independent,"Independent quarry requested a registry");zoneRequestTo=id
+                elseif protocol=="HIVE.entry.v1" then
+                    assert(options.shared and id==11)
+                    entryMsg=msg;sharedHeld=msg.type=="acquire"
+                end
             end,
             receive=function(protocol)
                 if protocol=="HIVE.control.v1" then return coroutine.yield("control") end
+                if protocol=="HIVE.entry.v1" then return 11,{type="entry_reply",key=entryMsg.key,token=entryMsg.token,action=entryMsg.type,granted=true} end
                 return zoneRequestTo,{type="zone",zone=zone}
             end,
             broadcast=function(data)packet=data end
@@ -571,6 +614,8 @@ local function autoTest(options)
             error("Remote mission did not recall")
         end
         ok,err=run("drone/startup.lua",env)
+    elseif options.independent then
+        ok,err=run("drone/startup.lua",env,"quarry","-",tostring(qTop),tostring(qBottom),tostring(qSize),tostring(qStart))
     elseif options.quarry then
         ok,err=run("drone/startup.lua",env,"quarry","MINE-01","77","76","3","1")
     else
@@ -579,14 +624,27 @@ local function autoTest(options)
     assert(not ok and err==sentinel,tostring(err))
     assert(atDock() and heading==0,"Auto did not return to home")
     if options.remote then assert(zoneRequestTo==11,"Paired drone did not request HQ bounds") end
+    if options.shared then
+        assert(not sharedHeld,"Shaft lease not released after docking")
+        assert(world[key(1,76,2)],"Excavated beside shaft")
+        if not options.shaftBedrock then assert(not world[key(0,76,2)] and not world[key(0,75,2)],"Shared shaft not excavated") end
+    end
     if options.expand then
         assert(not world[edgeStone],"Authorized forward section was not mined")
         assert(world[key(4,mineY,8)],"Expansion removed outside-width block")
-    else assert(world[edgeStone],"Non-ore boundary block removed") end
+    elseif not options.independent then assert(world[edgeStone],"Non-ore boundary block removed") end
     if packet.status=="ZONE_DONE" and dug>0 then assert(not world[edgeOre],"Connected boundary ore was missed") end
     if options.quarry then
         assert(world[edgeOre] and world[key(2,76,3)],"Quarry excavated outside its square")
         for a=-1,1 do for b=76,77 do for c=3,5 do assert(not world[key(a,b,c)],"Quarry left block inside footprint") end end end
+    end
+    if options.independent then
+        assert(world[key(1,76,3)] and world[key(0,75,5)],"Independent quarry dug outside its footprint")
+        for a=-1,0 do for c=3,4 do
+            local floor=-64+(a+1)+(c-3)
+            assert(world[key(a,floor,c)].name=="minecraft:bedrock")
+            for b=floor+1,qTop do assert(not world[key(a,b,c)],"Quarry left block above bedrock") end
+        end end
     end
     if options.offset then assert(world["0,76,1"],"Old shaft route was excavated") end
     return packet,dug,moves,disk,serialized,unloaded,waiting
@@ -625,6 +683,18 @@ auto,dug,moves,disk,serialized=autoTest({quarry=true})
 assert(auto.status=="QUARRY_DONE" and auto.ore==1 and dug==18 and auto.kind=="quarry" and auto.layers==2,"Quarry failed to excavate precise volume")
 local qcheckpoint=serialized[tonumber(disk["/hive/quarry-progress.dat"])]
 assert(qcheckpoint.nextLayer==2,"Quarry checkpoint not committed")
+auto,dug,moves=autoTest({deepStrip=true})
+assert(auto.status=="ZONE_DONE" and dug>0,"Deep strip mission failed")
+auto,dug,moves=autoTest({shared=true})
+assert(auto.status=="ZONE_DONE" and dug>0,"Shared entrance from offset dock failed")
+auto,dug,moves=autoTest({shared=true,sharedX=-2})
+assert(auto.status=="ZONE_DONE" and dug>0,"Shared entrance from second offset dock failed")
+auto,dug,moves=autoTest({shared=true,shaftBedrock=true})
+assert(auto.status=="BEDROCK" and dug==1,"Bedrock shaft did not return safely")
+auto,dug,moves,disk,serialized=autoTest({independent=true})
+assert(auto.status=="QUARRY_DONE" and auto.layers==141 and auto.ore==1 and auto.detail:find("Bedrock reached in 4 columns"),"Independent bedrock quarry failed")
+local qc=serialized[tonumber(disk["/hive/quarry-progress.dat"])]
+assert(qc.nextColumn==4 and qc.bedrock==4,"Column checkpoint not saved")
 -- Validate mine registry response and normalized corners.
 local sent
 ok,err=run("mine/startup.lua",{
@@ -636,4 +706,13 @@ ok,err=run("mine/startup.lua",{
 },"MINE-01","3","78","6","-3","76","3")
 assert(not ok and err==sentinel,tostring(err))
 assert(sent.zone.minX==-3 and sent.zone.maxZ==6)
+sent=nil
+ok,err=run("mine/startup.lua",{
+    peripheral=peripheralMock,gps={locate=function()return 717,77,-4917 end},
+    os={setComputerLabel=function()end},print=function()end,
+    rednet={open=function()end,host=function()end,receive=function()if sent then error(sentinel) end;return 7,{type="discover"}end,
+        send=function(id,msg)sent=msg end}
+},"MINE-01","713","-64","-4916","719","63","-4901","entrance","west")
+assert(not ok and err==sentinel,tostring(err))
+assert(sent.zone.entryX==716 and sent.zone.entryY==77 and sent.zone.entryZ==-4917)
 print("HIVE smoke, mining, docking and GPS-zone tests passed")

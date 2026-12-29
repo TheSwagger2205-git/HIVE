@@ -1,4 +1,4 @@
--- HIVE v0.6.1: bounded strip mining + face-connected vein following.
+-- HIVE v0.7.0: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -13,16 +13,20 @@ end
 
 local mode, lengthArg, depthArg, shaftArg, expandArg, quarryShaftArg = ...
 local quarryMode = mode == "quarry"
+local independentQuarry = quarryMode and lengthArg == "-"
 local quarryBottom,quarrySize=tonumber(shaftArg),tonumber(expandArg)
 local autoExpand = not quarryMode and expandArg == "expand"
 local shaftOffset = tonumber(shaftArg) or 1
-if quarryMode then shaftOffset=tonumber(quarryShaftArg) or 1 end
+if quarryMode then shaftOffset=tonumber(quarryShaftArg) or (independentQuarry and 2 or 1) end
 local length, targetY = tonumber(lengthArg), tonumber(depthArg)
 local autoMode = mode == "auto" or quarryMode
 local dockMode = mode == "dock" or autoMode
 local tracked, initialForward, zone, home, gpsMismatch
+local shaftDig
 local gpsKnown = true
 local hqID, pendingJob, jobRunning, pauseRequested, recallRequested
+local entryKey,entryToken,entryHeld,entrySerial
+local acquireEntry,releaseEntry
 local controlProtocol = "HIVE.control.v1"
 local onIdlePosition
 local autoPath = "/hive/auto-progress.dat"
@@ -59,7 +63,7 @@ local function telemetry()
             progress = state.progress, length = state.length, docks = state.docks,
             mine = state.mine, lane = state.lane, lanes = state.lanes,
             segment = state.segment or 0, expanding = autoExpand,
-            kind = state.kind or "strip", layers = state.layers or 0,
+            kind = state.kind or "strip", layers = state.layers or 0, independent = independentQuarry,
             homeX=home and home.x,homeY=home and home.y,homeZ=home and home.z,
             remote = hqID ~= nil, hq = hqID, busy = jobRunning == true
         }, protocol)
@@ -180,6 +184,10 @@ local function inZone(p)
     return p and zone and p.x>=zone.minX and p.x<=zone.maxX
         and p.y>=zone.minY and p.y<=zone.maxY and p.z>=zone.minZ and p.z<=zone.maxZ
 end
+local function inDigZone(p)
+    return inZone(p) or (p and shaftDig and p.x==shaftDig.x and p.z==shaftDig.z
+        and p.y>=shaftDig.bottom and p.y<shaftDig.top)
+end
 local function verifyPosition()
     if not autoMode then return true end
     local actual=waitPosition()
@@ -193,7 +201,7 @@ local function safeDig(dir, oreOnly)
     if not autoMode then return true end
     local ok,err=verifyPosition()
     if not ok then return false,err end
-    if not oreOnly and not inZone(predicted(dir)) then return false,"Mining boundary reached" end
+    if not oreOnly and not inDigZone(predicted(dir)) then return false,"Mining boundary reached" end
     return true
 end
 
@@ -221,6 +229,7 @@ local function moveFailure(reason,dir,fallback)
 end
 local function failureStatus(reason,default)
     if isOutOfBounds(reason) then return "OUT_OF_BOUNDS" end
+    if reason=="Protected: minecraft:bedrock" then return "BEDROCK" end
     return default
 end
 
@@ -283,7 +292,7 @@ local function reserve()
 end
 
 local function step(dir, oreOnly)
-    if autoMode and not oreOnly and not inZone(predicted(dir)) then return false, "Mining boundary reached" end
+    if autoMode and not oreOnly and not inDigZone(predicted(dir)) then return false, "Mining boundary reached" end
     local enough, reason = reserve()
     if not enough then return false, reason end
     local ok, err = orient(dir)
@@ -482,6 +491,9 @@ end
 
 serviceAndResume = function(reason)
     local savedStatus, savedDetail, savedHeading = state.status, state.detail, heading
+    local hadEntry=entryHeld
+    local permitted,why=acquireEntry(false)
+    if not permitted then return false,why end
     local savedTrail = {}
     for i, dir in ipairs(trail) do savedTrail[i] = dir end
     state.status, state.detail = "RETURNING", reason
@@ -512,6 +524,7 @@ serviceAndResume = function(reason)
     end
     ok, err = face(savedHeading)
     if not ok then return false, err end
+    if not hadEntry then releaseEntry() end
     state.status, state.detail = savedStatus, savedDetail
     return true
 end
@@ -687,6 +700,12 @@ local function getZone(mineName)
                     assert(q.minX<=q.maxX and q.minY<=q.maxY and q.minZ<=q.maxZ
                         and q.maxX-q.minX<256 and q.maxZ-q.minZ<256
                         and q.minY>=-64 and q.maxY<=319,"Invalid mine extent")
+                    if q.entryX~=nil or q.entryY~=nil or q.entryZ~=nil then
+                        for _,k in ipairs({"entryX","entryY","entryZ"}) do
+                            local n=q[k];assert(type(n)=="number" and n==math.floor(n) and math.abs(n)<=29999999,"Invalid entrance")
+                        end
+                        assert(q.entryY>=-64 and q.entryY<=319,"Invalid entrance Y")
+                    end
                     return q
                 end
             end
@@ -711,8 +730,53 @@ local function getZone(mineName)
     return nil,"Mine registry did not respond"
 end
 
+-- A shared entrance lease covers only transit. Each distinct mining level
+-- may operate concurrently after its drone clears the common corridor.
+local entryProtocol="HIVE.entry.v1"
+local function entryRequest(action,atDock)
+    rednet.send(hqID,{type=action,key=entryKey,token=entryToken,atDock=atDock},entryProtocol)
+    local deadline=os.clock()+4
+    while os.clock()<deadline do
+        local id,msg=rednet.receive(entryProtocol,math.max(0,deadline-os.clock()))
+        if not id then break end
+        if id==hqID and type(msg)=="table" and msg.type=="entry_reply" and msg.key==entryKey and msg.token==entryToken and msg.action==action then
+            return msg.granted==true
+        end
+    end
+    return false
+end
+releaseEntry=function()
+    if not entryKey or not entryToken then return end
+    local status,detail=state.status,state.detail
+    while not entryRequest("release") do
+        state.status,state.detail="WAIT_ENTRY","Waiting for HQ to release shaft"
+        sleep(2)
+    end
+    entryHeld,entryToken=false,nil
+    state.status,state.detail=status,detail
+end
+acquireEntry=function(cancelable)
+    if not entryKey or entryHeld then return true end
+    if not hqID then return false,"Shared entrance requires paired HQ" end
+    entrySerial=(entrySerial or 0)+1
+    entryToken=tostring(os.getComputerID())..":"..tostring(os.epoch and os.epoch("utc") or os.clock())..":"..entrySerial
+    local status,detail=state.status,state.detail
+    local atDock=#trail==0 and same(waitPosition(),home)
+    while true do
+        if cancelable and recallRequested then
+            releaseEntry();state.status,state.detail=status,detail;return false,"Recall requested"
+        end
+        state.status,state.detail="WAIT_ENTRY","Waiting for shared shaft clearance"
+        if entryRequest("acquire",atDock) then
+            entryHeld=true;state.status,state.detail=status,detail;return true
+        end
+        sleep(2)
+    end
+end
+
 local function finishReturn(reason)
     state.status,state.detail="RETURNING",reason or "Lane complete"
+    if #trail>0 then local ok,err=acquireEntry(false);if not ok then state.status,state.detail="RECOVERY",err;return false end end
     while #trail>0 do
         local ok,err=reverseOne()
         if not ok then state.status,state.detail=failureStatus(err,"BLOCKED"),err; return false end
@@ -723,6 +787,7 @@ local function finishReturn(reason)
         state.status,state.detail="RECOVERY","Home GPS verification failed"
         return false
     end
+    releaseEntry()
     if dockFailure then state.status,state.detail="DOCK_ERROR",dockFailure; return false end
     ok,err=serviceDock()
     if not ok then state.status,state.detail="DOCK_ERROR",err; return false end
@@ -769,7 +834,7 @@ end
 local function quarryMine(uMin,uMax,vMin,vMax,hu,hv,fx,fz)
     local size,bottom,top=quarrySize,quarryBottom,targetY
     if not size or size<1 or size>32 or size%1~=0 or not bottom or bottom%1~=0
-        or bottom<zone.minY or top>zone.maxY or bottom>top or top-bottom+1>128
+        or bottom<zone.minY or top>zone.maxY or bottom>top
         or size>uMax-uMin+1 or size>vMax-vMin+1 then
         state.status,state.detail="ZONE_ERROR","Quarry size/depth exceeds registered bounds"
         return
@@ -865,12 +930,97 @@ local function quarryMine(uMin,uMax,vMin,vMax,hu,hv,fx,fz)
     saveData(activePath,{active=false})
 end
 
+-- An independent quarry is defined by the registered dock and its verified heading.
+-- Each column is checkpointed at the dock. A bedrock column is complete at the
+-- first unbreakable block; no attempt is made to tunnel underneath it.
+local function independentMine(fx,fz,hu,hv)
+    local size,top,bottom=quarrySize,targetY,quarryBottom
+    local uStart=hu+shaftOffset
+    local vStart=hv-math.floor((size-1)/2)
+    local vEnd,uEnd=vStart+size-1,uStart+size-1
+    local rx,rz=-fz,fx
+    local x1,z1=uStart*fx+vStart*rx,uStart*fz+vStart*rz
+    local x2,z2=uEnd*fx+vEnd*rx,uEnd*fz+vEnd*rz
+    if top>home.y or math.max(math.abs(x1),math.abs(x2),math.abs(z1),math.abs(z2))>29999999 then
+        state.status,state.detail="ZONE_ERROR","Quarry top must be at/below dock; check world bounds"
+        return
+    end
+    zone={name="QUARRY",minX=math.min(x1,x2),maxX=math.max(x1,x2),minZ=math.min(z1,z2),maxZ=math.max(z1,z2),minY=bottom,maxY=top}
+    local depth=top-bottom+1
+    local key=table.concat({"quarry-column-v1",top,bottom,size,shaftOffset,home.x,home.y,home.z,fx,fz},":")
+    local path="/hive/quarry-progress.dat"
+    local saved=readData(path)
+    local nextColumn,bedrock=0,0
+    if saved and saved.key==key then
+        nextColumn,bedrock=saved.nextColumn,saved.bedrock or 0
+        assert(type(nextColumn)=="number" and nextColumn%1==0 and nextColumn>=0 and nextColumn<=size*size,"Invalid quarry checkpoint")
+    end
+    state.kind,state.mine,state.layers,state.lanes,state.length="quarry","QUARRY",depth,size*size,depth
+    local limit=turtle.getFuelLimit()
+    local required=2*(shaftOffset+home.y-bottom+2*(size-1))+margin+2
+    if limit~="unlimited" and limit<required then state.status,state.detail="RANGE_LIMIT","Quarry exceeds safe fuel capacity";return end
+    fuelGoal=math.max(512,required)
+    if limit~="unlimited" then fuelGoal=math.min(fuelGoal,limit) end
+    local function transit(dir)
+        local ok,err=ready();if not ok then return false,err end
+        return clearMove(dir)
+    end
+    local function column(index)
+        local row=math.floor(index/size)
+        local col=index%size
+        local v=vStart+row
+        local u=uStart+col
+        state.status,state.detail="DEPLOYING","Clear approach to quarry"
+        local ok,err
+        -- Approach at dock Y. Only enter the footprint at the top layer; above
+        -- it every movement must already be clear. Never dig an access route.
+        for _=1,shaftOffset-1 do ok,err=transit(0);if not ok then return false,err end end
+        if home.y==top then ok,err=step(0,false)
+        else
+            ok,err=transit(0);if not ok then return false,err end
+            for _=1,home.y-top-1 do ok,err=transit(5);if not ok then return false,err end end
+            ok,err=step(5,false)
+        end
+        if not ok then return false,err end
+        local lateral=v>=hv and 1 or 3
+        for _=1,math.abs(v-hv) do ok,err=step(lateral,false);if not ok then return false,err end end
+        for _=1,u-uStart do ok,err=step(0,false);if not ok then return false,err end end
+        state.progress=1
+        for y=top-1,bottom,-1 do
+            state.status,state.detail="QUARRYING","Column "..(index+1).." | Y "..y
+            ok,err=step(5,false)
+            if not ok then
+                if err=="Protected: minecraft:bedrock" then return true,nil,true end
+                return false,err
+            end
+            state.progress=state.progress+1
+        end
+        return true
+    end
+    for index=nextColumn,size*size-1 do
+        if recallRequested then state.status,state.detail="RECALLED","Docked; awaiting deployment";saveData(activePath,{active=false});return end
+        state.lane,state.progress=index+1,0
+        serviceBaseline=state.docks
+        if turtle.getFuelLevel()~="unlimited" and turtle.getFuelLevel()<fuelGoal then
+            local ok,err=serviceDock();if not ok then state.status,state.detail="DOCK_ERROR",err;return end
+        end
+        local ok,err,hit=column(index)
+        if not finishReturn(not ok and (err or "Quarry column failed") or nil) then return end
+        if hit then bedrock=bedrock+1 end
+        saveData(path,{key=key,nextColumn=index+1,bedrock=bedrock})
+    end
+    state.status,state.detail="QUARRY_DONE",bedrock>0 and ("Bedrock reached in "..bedrock.." columns") or "Reached requested bottom Y "..bottom
+    saveData(activePath,{active=false})
+end
+
 local function autoMine()
-    state.mine=zone.name
+    state.mine=independentQuarry and "QUARRY" or zone.name
     -- Marker must be committed before any calibration movement or mission movement.
-    saveData(activePath,{active=true,mine=zone.name,y=targetY})
+    saveData(activePath,{active=true,mine=state.mine,y=targetY})
     local ok,err=serviceDock()
     if not ok then state.status,state.detail="DOCK_ERROR",err;return end
+    ok,err=acquireEntry(true)
+    if not ok then state.status,state.detail=failureStatus(err,"RECALLED"),err;return end
     ok,err=calibrate()
     if not ok then
         if err=="Recall requested" and same(position(),home) then
@@ -880,9 +1030,15 @@ local function autoMine()
         return
     end
 
+    releaseEntry() -- calibration returned to verified dock
     local fx,fz=initialForward.x,initialForward.z
     local rx,rz=-fz,fx
     local hu,hv=home.x*fx+home.z*fz,home.x*rx+home.z*rz
+    if independentQuarry then independentMine(fx,fz,hu,hv);return end
+    local eu,ev,ey=hu+shaftOffset,hv,home.y
+    if zone.entryX and not quarryMode then
+        eu,ev,ey=zone.entryX*fx+zone.entryZ*fz,zone.entryX*rx+zone.entryZ*rz,zone.entryY
+    end
     local uMin,uMax,vMin,vMax=math.huge,-math.huge,math.huge,-math.huge
     for _,x in ipairs({zone.minX,zone.maxX}) do
         for _,z in ipairs({zone.minZ,zone.maxZ}) do
@@ -891,7 +1047,7 @@ local function autoMine()
             vMin,vMax=math.min(vMin,v),math.max(vMax,v)
         end
     end
-    if uMin<hu+shaftOffset+1 or hv<vMin or hv>vMax or uMin-hu>512 or math.abs(home.y-targetY)>160 then
+    if eu<hu+1 or uMin<eu+1 or ev<vMin or ev>vMax or uMin-hu+math.abs(ev-hv)>512 then
         state.status,state.detail="ZONE_ERROR","Mine must be ahead and aligned; clear shaft required"
         return
     end
@@ -921,28 +1077,43 @@ local function autoMine()
         if not readyNow then return false,why end
         return clearMove(dir)
     end
+    local function descendShaft()
+        if targetY>=ey then
+            for _=1,targetY-ey do local ok,err=transit(4);if not ok then return false,err end end
+            return true
+        end
+        -- Only this explicitly designated vertical column may be excavated
+        -- outside normal mine bounds. Horizontal transit remains dig-free.
+        shaftDig={x=eu*fx+ev*rx,z=eu*fz+ev*rz,bottom=targetY,top=ey}
+        local ok,err=true,nil
+        state.status,state.detail="DEPLOYING","Excavating designated shaft"
+        for _=1,ey-targetY do
+            ok,err=step(5,false)
+            if not ok then break end
+        end
+        shaftDig=nil
+        return ok,err
+    end
     local function doLane(v,sectionStart,sectionEnd)
         state.status,state.detail="DEPLOYING","Clear corridor to mine"
-        local yes,why
-        for _=1,shaftOffset do
-            yes,why=transit(0)
-            if not yes then return false,why end
-        end
-        local vertical=targetY<home.y and 5 or 4
-        for _=1,math.abs(targetY-home.y) do
-            yes,why=transit(vertical)
-            if not yes then return false,why end
-        end
-        for _=1,uMin-hu-shaftOffset-1 do
-            yes,why=transit(0)
-            if not yes then return false,why end
-        end
+        local yes,why=acquireEntry(true)
+        if not yes then return false,why end
+        -- Exit the docking bay first, then join the shared access corridor.
+        yes,why=transit(0);if not yes then return false,why end
+        local side=ev>=hv and 1 or 3
+        for _=1,math.abs(ev-hv) do yes,why=transit(side);if not yes then return false,why end end
+        for _=1,eu-hu-1 do yes,why=transit(0);if not yes then return false,why end end
+        local vertical=ey<home.y and 5 or 4
+        for _=1,math.abs(ey-home.y) do yes,why=transit(vertical);if not yes then return false,why end end
+        yes,why=descendShaft();if not yes then return false,why end
+        for _=1,uMin-eu-1 do yes,why=transit(0);if not yes then return false,why end end
         -- Only this next block is inside the authorized mining cuboid.
         state.status,state.detail="MINING","Excavating authorized lane"
         yes,why=step(0,false)
         if not yes then return false,why end
-        local lateral=v>=hv and 1 or 3
-        for _=1,math.abs(v-hv) do
+        releaseEntry() -- inside the mining level, outside common transit
+        local lateral=v>=ev and 1 or 3
+        for _=1,math.abs(v-ev) do
             yes,why=step(lateral,false)
             if not yes then return false,why end
         end
@@ -994,7 +1165,7 @@ local function autoMine()
             saveData(activePath,{active=false})
             return
         end
-        local required=2*(sectionEnd-hu+math.abs(home.y-targetY)+(vMax-vMin)+initialVeinAllowance)+margin+2
+        local required=2*(sectionEnd-hu+math.abs(ev-hv)+math.abs(home.y-ey)+math.abs(ey-targetY)+(vMax-vMin)+initialVeinAllowance)+margin+2
         local limit=turtle.getFuelLimit()
         if limit~="unlimited" and limit<required then
             state.status,state.detail="RANGE_LIMIT","Maximum safe return distance reached"
@@ -1048,6 +1219,10 @@ local function launchAuto()
         state.status,state.detail="RECOVERY","Not at registered home; recover manually first"
         return
     end
+    if independentQuarry then
+        if targetY>home.y then state.status,state.detail="ZONE_ERROR","Quarry top must be at/below dock";return end
+        autoMine();return
+    end
     state.mine=lengthArg
     while not zone do
         local allowed,why=controlGate()
@@ -1060,6 +1235,10 @@ local function launchAuto()
         end
         zone=result
         if not zone then state.detail=err or state.detail;sleep(2) end
+    end
+    if zone.entryX and not quarryMode then
+        entryKey=tostring(zone.entryX)..":"..tostring(zone.entryZ)
+        if not hqID then state.status,state.detail="ZONE_ERROR","Shared entrance requires paired HQ";return end
     end
     if targetY<zone.minY or targetY>zone.maxY or inZone(home) then
         state.status,state.detail="ZONE_ERROR","Mining Y outside bounds or dock inside mine"
@@ -1074,26 +1253,29 @@ local function launchAuto()
     end
     if recallRequested then state.status,state.detail="RECALLED","Deployment cancelled";return end
     autoMine()
+    if entryHeld and same(position(),home) then releaseEntry() end
 end
 
 local function validJob(job)
-    return type(job)=="table" and type(job.mine)=="string" and #job.mine<=32
-        and job.mine:match("^[%w_-]+$") and type(job.y)=="number"
+    return type(job)=="table" and ((job.kind=="quarry" and job.independent==true and job.shaft and type(job.shaft)=="number" and job.shaft>=2)
+        or (not job.independent and type(job.mine)=="string" and #job.mine<=32 and job.mine:match("^[%w_-]+$"))) and type(job.y)=="number"
         and job.y%1==0 and job.y>=-64 and job.y<=319
         and type(job.shaft)=="number" and job.shaft%1==0 and job.shaft>=1 and job.shaft<=512
         and (job.expand==nil or type(job.expand)=="boolean")
         and (job.kind==nil or job.kind=="strip" or (job.kind=="quarry"
             and type(job.size)=="number" and job.size%1==0 and job.size>=1 and job.size<=32
             and type(job.bottom)=="number" and job.bottom%1==0 and job.bottom>=-64
-            and job.bottom<=job.y and job.y-job.bottom<128))
+            and job.bottom<=job.y))
 end
 local function runJob(job)
     autoMode,dockMode,jobRunning=true,true,true
     lengthArg,targetY,shaftOffset=job.mine,job.y,job.shaft
     quarryMode=job.kind=="quarry"
+    independentQuarry=quarryMode and job.independent==true
     quarryBottom,quarrySize=job.bottom,job.size
     autoExpand=not quarryMode and job.expand==true
     tracked,initialForward,zone,gpsMismatch,dockFailure=nil,nil,nil,nil,nil
+    entryKey,entryToken,entryHeld,shaftDig=nil,nil,false,nil
     heading,trail,fuelGoal,serviceBaseline=0,{},512,0
     gpsKnown=true
     state={status="STARTING",detail="Preparing mission",ore=0,blocks=0,progress=0,length=0,
@@ -1155,7 +1337,7 @@ local function jobLoop()
     end
 end
 
-print("HIVE v0.6.1 | " .. name)
+print("HIVE v0.7.0 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")
@@ -1192,14 +1374,14 @@ elseif autoMode then
     assert(targetY and targetY%1==0 and targetY>=-64 and targetY<=319,"Specify integer mining Y")
     if quarryMode then
         assert(quarryBottom and quarrySize and quarryBottom%1==0 and quarrySize%1==0
-            and quarryBottom>=-64 and quarryBottom<=targetY and targetY-quarryBottom<128
-            and quarrySize>=1 and quarrySize<=32,"Usage: quarry MINE TOP_Y BOTTOM_Y SIZE [SHAFT_OFFSET]")
+            and quarryBottom>=-64 and quarryBottom<=targetY
+            and quarrySize>=1 and quarrySize<=32,"Usage: quarry - TOP_Y BOTTOM_Y SIZE [DISTANCE] (or legacy MINE)")
         assert(not quarryShaftArg or tonumber(quarryShaftArg),"Invalid shaft distance")
     else
         assert(not expandArg or expandArg=="expand","Optional final argument must be expand")
         assert(not shaftArg or tonumber(shaftArg),"Invalid shaft distance")
     end
-    assert(shaftOffset%1==0 and shaftOffset>=1 and shaftOffset<=512,
+    assert(shaftOffset%1==0 and shaftOffset>=(independentQuarry and 2 or 1) and shaftOffset<=512,
         "Shaft offset must be an integer from 1 to 512")
     jobRunning=true
     parallel.waitForAll(telemetry,function()
@@ -1216,8 +1398,8 @@ elseif mode == "mine" or mode == "dock" then
     local x, y, z = gps.locate(5)
     assert(x and y and z, "GPS required to launch a mission.")
     y = round(y)
-    if targetY and (targetY > y or y - targetY > 160) then
-        error("Target Y must be at or below launch Y, maximum descent 160.", 0)
+    if targetY and targetY > y then
+        error("Target Y must be at or below launch Y.", 0)
     end
     targetY = targetY or y
     -- Telemetry runs concurrently, and continues after the mission returns.
