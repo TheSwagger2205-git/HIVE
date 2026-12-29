@@ -58,6 +58,12 @@ local controllerPeripheral = {
     getName = peripheralMock.getName
 }
 local events,commands = 0,{}
+local zoneReply
+local hqDisk,hqSerialized={},{}
+local function cloneHQ(v)
+    if type(v)~="table" then return v end
+    local r={};for k,item in pairs(v)do r[k]=cloneHQ(item)end;return r
+end
 packet.remote,packet.hq,packet.busy=true,11,false
 ok, err = run("controller/startup.lua", {
     peripheral = controllerPeripheral,
@@ -68,7 +74,7 @@ ok, err = run("controller/startup.lua", {
         pullEvent=function()
             events=events+1
             if events==1 then return "rednet_message",42,packet,"HIVE.telemetry.v1" end
-            if events==2 then return "rednet_message",9,{type="zone",zone={name="MINE-01",minY=57,maxY=63}},"HIVE.mine.v1" end
+            if events==2 then return "rednet_message",9,{type="zone",zone={name="MINE-01",minX=700,maxX=731,minY=57,maxY=63,minZ=-4916,maxZ=-4885}},"HIVE.mine.v1" end
             if events==3 then return "monitor_touch","left",32,14 end -- shaft +5
             if events==4 then return "monitor_touch","left",26,16 end -- EXP toggle
             if events==5 then return "monitor_touch","left",1,15 end -- deploy
@@ -82,7 +88,12 @@ ok, err = run("controller/startup.lua", {
             if events==13 then return "monitor_touch","left",27,13 end -- bottom +1
             if events==14 then return "monitor_touch","left",32,14 end -- size +4
             if events==15 then return "monitor_touch","left",1,15 end -- deploy quarry
-            if events==16 then tick=16;return "timer",1 end
+            if events==16 then return "monitor_touch","left",42,1 end -- mines
+            if events==17 then return "monitor_touch","left",1,11 end -- Y min -64
+            if events==18 then return "monitor_touch","left",15,11 end -- save
+            if events==19 then return "rednet_message",42,{type="zone_request",name="MINE-01"},"HIVE.mine.v1" end
+            if events==20 then return "monitor_touch","left",42,1 end -- fleet
+            if events==21 then tick=16;return "timer",1 end
             error(sentinel)
         end
     },
@@ -91,8 +102,23 @@ ok, err = run("controller/startup.lua", {
         open=function(side)assert(side=="left")end,
         host=function(protocol,name)assert(protocol=="HIVE.control.v1" and name=="HIVE-HQ")end,
         broadcast=function(msg,protocol)assert(protocol=="HIVE.mine.v1" and msg.type=="discover")end,
-        send=function(id,msg,protocol)assert(id==42 and protocol=="HIVE.control.v1");commands[#commands+1]=msg;return true end
-    }
+        send=function(id,msg,protocol)
+            assert(id==42)
+            if protocol=="HIVE.mine.v1" then zoneReply=msg else assert(protocol=="HIVE.control.v1");commands[#commands+1]=msg end
+            return true
+        end
+    },
+    fs={
+        exists=function(p)return hqDisk[p]~=nil end,
+        open=function(p,mode)
+            if mode=="w" then return {write=function(s)hqDisk[p]=s end,close=function()end} end
+            return {readAll=function()return hqDisk[p]end,close=function()end}
+        end,
+        delete=function(p)hqDisk[p]=nil end,
+        move=function(a,b)assert(hqDisk[a] and not hqDisk[b]);hqDisk[b]=hqDisk[a];hqDisk[a]=nil end
+    },
+    textutils={serialize=function(v)hqSerialized[#hqSerialized+1]=cloneHQ(v);return tostring(#hqSerialized)end,
+        unserialize=function(s)return cloneHQ(hqSerialized[tonumber(s)])end}
 })
 assert(not ok and err==sentinel,tostring(err))
 local function frameContains(frame,value)
@@ -106,6 +132,8 @@ assert(#commands==5 and commands[1].action=="DEPLOY" and commands[1].job.shaft==
 assert(commands[2].action=="PAUSE" and commands[3].action=="RESUME" and commands[4].action=="RECALL")
 assert(commands[5].job.kind=="quarry" and commands[5].job.size==12 and commands[5].job.bottom==58 and not commands[5].job.expand)
 assert(frameContains(frames[#frames],"HIVE-001 | OFFLINE"))
+assert(zoneReply and zoneReply.type=="zone" and zoneReply.zone.minY==-64 and zoneReply.zone.maxY==63)
+assert(hqSerialized[tonumber(hqDisk["/hive/mines.dat"])]["MINE-01"].minY==-64)
 
 local called
 ok, err = run("gps/startup.lua", {
@@ -371,6 +399,7 @@ local function autoTest(options)
     local packet,unloaded,dug,moves=nil,0,0,0
     local waiting,lookupCalls,inMission=0,0,false
     local acks,remotePaused={},false
+    local zoneRequestTo=9
     local zone={name="MINE-01",minX=-3,maxX=3,minY=76,maxY=78,minZ=3,maxZ=6}
     local mineY=77
     local unloadedAt=options.expand and 23 or (options.unloaded and 5 or nil)
@@ -479,10 +508,13 @@ local function autoTest(options)
                 if options.registryDelay and lookupCalls<=2 then return nil end
                 return 9
             end,
-            send=function(id,msg,protocol)if protocol=="HIVE.control.v1" then acks[#acks+1]=msg end end,
+            send=function(id,msg,protocol)
+                if protocol=="HIVE.control.v1" then acks[#acks+1]=msg
+                elseif protocol=="HIVE.mine.v1" then zoneRequestTo=id end
+            end,
             receive=function(protocol)
                 if protocol=="HIVE.control.v1" then return coroutine.yield("control") end
-                return 9,{type="zone",zone=zone}
+                return zoneRequestTo,{type="zone",zone=zone}
             end,
             broadcast=function(data)packet=data end
         },
@@ -546,6 +578,7 @@ local function autoTest(options)
     end
     assert(not ok and err==sentinel,tostring(err))
     assert(atDock() and heading==0,"Auto did not return to home")
+    if options.remote then assert(zoneRequestTo==11,"Paired drone did not request HQ bounds") end
     if options.expand then
         assert(not world[edgeStone],"Authorized forward section was not mined")
         assert(world[key(4,mineY,8)],"Expansion removed outside-width block")

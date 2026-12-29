@@ -1,4 +1,4 @@
--- HIVE v0.6.0 headquarters: touchscreen fleet control.
+-- HIVE v0.6.1 headquarters: touchscreen fleet control.
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
 local monitor = peripheral.find("monitor")
 assert(modem, "No wireless modem attached.")
@@ -33,6 +33,8 @@ local function receive(id, message)
         status = clean(message.status):sub(1, 16),
         position = gps and string.format("%.0f, %.0f, %.0f", message.x, message.y, message.z)
             or "GPS unavailable",
+        home = number(message.homeX) and number(message.homeY) and number(message.homeZ)
+            and {x=math.floor(message.homeX),y=math.floor(message.homeY),z=math.floor(message.homeZ)} or nil,
         fuel = fuel,
         occupied = occupied,
         ore = number(message.ore) and math.max(0, math.floor(message.ore)) or 0,
@@ -53,7 +55,9 @@ local function receive(id, message)
     }
 end
 
-local mines,assignments,touches,pending = {},{},{},{}
+local mines,localMines,assignments,touches,pending = {},{},{},{},{}
+local screen,setupName,draft,dirty="fleet",nil,nil,false
+local minesPath="/hive/mines.dat"
 local selected,page,serial = nil,1,0
 local feedback = "Touch a drone to select"
 local configPath="/hive/assignments.dat"
@@ -69,21 +73,79 @@ local function persist()
     local f=fs.open(configPath,"w")
     if f then f.write(textutils.serialize(assignments));f.close() end
 end
+local axes={"minX","maxX","minY","maxY","minZ","maxZ"}
+local function validZone(z)
+    if type(z)~="table" or type(z.name)~="string" or not z.name:match("^[%w_-]+$") or #z.name>32 then return false end
+    for _,k in ipairs(axes) do
+        if not number(z[k]) or z[k]%1~=0 or math.abs(z[k])>29999999 then return false end
+    end
+    return z.minX<=z.maxX and z.minZ<=z.maxZ and z.minY<=z.maxY
+        and z.maxX-z.minX<256 and z.maxZ-z.minZ<256 and z.minY>=-64 and z.maxY<=319
+end
+local function copyZone(z)
+    local copy={name=z.name}
+    for _,k in ipairs(axes) do copy[k]=z[k] end
+    return copy
+end
+if fs and textutils then
+    local path=fs.exists(minesPath) and minesPath or (fs.exists(minesPath..".bak") and minesPath..".bak")
+    if path then
+        local f=fs.open(path,"r")
+        if f then
+            local data=textutils.unserialize(f.readAll());f.close()
+            if type(data)=="table" then
+                for name,z in pairs(data) do
+                    if validZone(z) and name==z.name then localMines[name]=copyZone(z) end
+                end
+            else feedback="Mine file unreadable; check HQ storage" end
+        end
+    end
+end
+local function persistMines(data)
+    if not fs or not textutils then return true end
+    local ok,err=pcall(function()
+        local tmp,bak=minesPath..".tmp",minesPath..".bak"
+        local f=assert(fs.open(tmp,"w"))
+        f.write(textutils.serialize(data));f.close()
+        if fs.exists(minesPath) then
+            if fs.exists(bak) then fs.delete(bak) end
+            fs.move(minesPath,bak)
+        end
+        fs.move(tmp,minesPath)
+    end)
+    return ok,err
+end
+local function mineRecord(name)
+    local z=localMines[name]
+    if z then
+        return {zone=z,minY=z.minY,maxY=z.maxY,maxSize=math.min(32,z.maxX-z.minX+1,z.maxZ-z.minZ+1),
+            seen=os.clock(),managed=true,id=hqID}
+    end
+    return mines[name]
+end
 local function receiveMine(id,msg)
-    if type(msg)~="table" or msg.type~="zone" or type(msg.zone)~="table" then return end
+    if type(msg)~="table" then return end
+    if msg.type=="zone_request" and type(msg.name)=="string" then
+        local z=localMines[msg.name]
+        rednet.send(id,z and {type="zone",zone=copyZone(z)} or {type="zone_missing",name=msg.name},mineProtocol)
+        return
+    end
+    if msg.type~="zone" or type(msg.zone)~="table" then return end
     local z=msg.zone
     if type(z.name)~="string" or not z.name:match("^[%w_-]+$") or #z.name>32 then return end
     if not number(z.minY) or not number(z.maxY) or z.minY%1~=0 or z.maxY%1~=0
         or z.minY< -64 or z.maxY>319 or z.minY>z.maxY then return end
-    local maxSize=32
-    if number(z.minX) and number(z.maxX) and number(z.minZ) and number(z.maxZ) then
-        maxSize=math.max(1,math.min(32,z.maxX-z.minX+1,z.maxZ-z.minZ+1))
-    end
-    mines[z.name]={minY=z.minY,maxY=z.maxY,maxSize=maxSize,id=id,seen=os.clock()}
+    local full=validZone(z)
+    local maxSize=full and math.min(32,z.maxX-z.minX+1,z.maxZ-z.minZ+1) or 32
+    mines[z.name]={minY=z.minY,maxY=z.maxY,maxSize=maxSize,id=id,seen=os.clock(),
+        zone=full and copyZone(z) or nil}
 end
 local function mineNames()
-    local names={}
-    for name,m in pairs(mines) do if os.clock()-m.seen<timeout then names[#names+1]=name end end
+    local names,seen={},{}
+    for name in pairs(localMines) do names[#names+1]=name;seen[name]=true end
+    for name,m in pairs(mines) do
+        if not seen[name] and os.clock()-m.seen<timeout then names[#names+1]=name end
+    end
     table.sort(names)
     return names
 end
@@ -102,11 +164,11 @@ local function assignment(id)
     local names=mineNames()
     if type(a.mine)~="string" and #names>0 then
         a.mine=names[1]
-        local m=mines[a.mine];a.y=math.floor((m.minY+m.maxY)/2)
+        local m=mineRecord(a.mine);a.y=math.floor((m.minY+m.maxY)/2)
         persist()
     end
     if not number(a.y) or a.y%1~=0 then a.y=60 end
-    local m=mines[a.mine]
+    local m=mineRecord(a.mine)
     if m then a.y=math.max(m.minY,math.min(m.maxY,a.y)) end
     if not number(a.size) or a.size%1~=0 then a.size=8 end
     a.size=math.max(1,math.min(m and m.maxSize or 32,a.size))
@@ -121,14 +183,14 @@ local function nextMine(id)
     local index=0
     for i,name in ipairs(names) do if a.mine==name then index=i;break end end
     a.mine=names[index%#names+1]
-    local m=mines[a.mine];a.y=math.floor((m.minY+m.maxY)/2)
+    local m=mineRecord(a.mine);a.y=math.floor((m.minY+m.maxY)/2)
     a.bottom=math.max(m.minY,a.y-8)
     a.size=math.min(a.size,m.maxSize)
     persist()
 end
 local function adjust(id,key,delta)
     local a=assignment(id)
-    local m=mines[a.mine]
+    local m=mineRecord(a.mine)
     if key=="y" or key=="bottom" then
         if not m then feedback="Select an online mine";return end
         if key=="y" then
@@ -147,7 +209,7 @@ local function adjust(id,key,delta)
 end
 local function preset(id)
     local a=assignment(id)
-    local m=mines[a.mine]
+    local m=mineRecord(a.mine)
     if not m then feedback="Select an online mine";return end
     local levels={-58,-16,0,16,48,60,96}
     local eligible={}
@@ -166,7 +228,7 @@ local function command(id,action)
     if action=="DEPLOY" then
         if d.busy then feedback="Mission already active";return end
         local a=assignment(id)
-        local m=mines[a.mine]
+        local m=mineRecord(a.mine)
         if not m or os.clock()-m.seen>=timeout then feedback="Select an online mine";return end
         job={mine=a.mine,y=a.y,shaft=a.shaft,expand=a.kind=="strip" and a.expand,
             kind=a.kind,bottom=a.bottom,size=a.size}
@@ -191,6 +253,124 @@ local function statusColor(d)
     if d.status=="WAIT_GPS" or d.status=="WAIT_MINE" or d.status=="PAUSED" then return colors.yellow end
     return colors.lime
 end
+local function loadDraft(name)
+    local record=mineRecord(name)
+    if not record or not record.zone then
+        draft=nil;setupName=name;dirty=false
+        feedback="No complete coordinates received for mine"
+        return
+    end
+    setupName=name;draft=copyZone(record.zone);dirty=false
+    feedback=record.managed and "HQ-managed mine; edit and SAVE" or "External mine; SAVE to manage on HQ"
+end
+local function openSetup()
+    screen="mines"
+    local names=mineNames()
+    local preferred=selected and assignment(selected).mine
+    if preferred and mineRecord(preferred) then loadDraft(preferred)
+    elseif #names>0 then loadDraft(names[1])
+    else draft=nil;setupName=nil;dirty=false;feedback="Create a mine with NEW" end
+end
+local function nextSetup()
+    if dirty then feedback="SAVE or CANCEL changes first";return end
+    local names=mineNames()
+    if #names==0 then feedback="No mines yet; press NEW";return end
+    local idx=0
+    for i,name in ipairs(names) do if name==setupName then idx=i;break end end
+    loadDraft(names[idx%#names+1])
+end
+local function newMine()
+    if dirty then feedback="SAVE or CANCEL changes first";return end
+    local origin=selected and drones[selected] and drones[selected].home
+    if not origin then
+        for _,d in pairs(drones) do if d.home then origin=d.home;break end end
+    end
+    if not origin then
+        feedback="Register a drone dock first to anchor new coordinates"
+        return
+    end
+    local index=1
+    while mineRecord(("MINE-%02d"):format(index)) do index=index+1 end
+    setupName=("MINE-%02d"):format(index)
+    -- Same-block draft is intentionally not an automatic excavation zone.
+    -- The operator must move the bounds away from the dock and SAVE.
+    draft={name=setupName,minX=origin.x,maxX=origin.x,minY=origin.y,maxY=origin.y,minZ=origin.z,maxZ=origin.z}
+    dirty=true
+    feedback="Set both corners AWAY from dock before SAVE"
+end
+local function changeBound(key,delta)
+    if not draft then return end
+    local value=draft[key]+delta
+    if key=="minY" or key=="maxY" then value=math.max(-64,math.min(319,value))
+    else value=math.max(-29999999,math.min(29999999,value)) end
+    draft[key]=value;dirty=true
+    feedback="Unsaved boundary changes"
+end
+local function saveDraft()
+    if not validZone(draft) then feedback="Invalid bounds: min <= max; X/Z span <= 256";return end
+    -- Prevent accidental authorization over a known registered docking block.
+    for _,d in pairs(drones) do
+        local p=d.home
+        if p and p.x>=draft.minX and p.x<=draft.maxX and p.y>=draft.minY and p.y<=draft.maxY
+            and p.z>=draft.minZ and p.z<=draft.maxZ then
+            feedback="Refused: mine contains a registered dock";return
+        end
+    end
+    local updated={}
+    for name,z in pairs(localMines) do updated[name]=z end
+    updated[draft.name]=copyZone(draft)
+    local ok,err=persistMines(updated)
+    if not ok then feedback="Mine save failed: "..tostring(err);return end
+    localMines=updated;dirty=false
+    feedback="Saved on HQ; active missions keep old bounds"
+end
+local function cancelDraft()
+    dirty=false
+    if setupName and mineRecord(setupName) then loadDraft(setupName)
+    else
+        local names=mineNames()
+        if #names>0 then loadDraft(names[1])
+        else setupName=nil;draft=nil;feedback="No saved mine" end
+    end
+end
+local function drawMineSetup(width,height,at,button)
+    at(1,1,"HIVE | MINE SETUP",colors.lime)
+    button(1,width-6,"FLEET",function()
+        if dirty then feedback="SAVE or CANCEL changes first"
+        else screen="fleet";feedback="Select drone to assign mine" end
+    end)
+    at(2,1,"Mine: "..(setupName or "None"):sub(1,math.max(1,width-19)))
+    button(2,width-13,"NEXT",nextSetup)
+    button(2,width-6,"NEW",newMine)
+    if not draft then at(4,1,"No editable mine selected",colors.gray);at(height,1,feedback,colors.yellow);return end
+    local record=mineRecord(setupName)
+    at(3,1,(record and record.managed and "HQ-managed" or record and "External registry" or "New mine")..(dirty and " | UNSAVED" or ""),dirty and colors.yellow or colors.gray)
+    local labels={"X min","X max","Y min","Y max","Z min","Z max"}
+    for i,key in ipairs(axes) do
+        local row=3+i
+        at(row,1,labels[i]..": "..draft[key])
+        if width>=46 then
+            button(row,17,"-64",function()changeBound(key,-64)end)
+            button(row,22,"-16",function()changeBound(key,-16)end)
+            button(row,27,"-1",function()changeBound(key,-1)end)
+            button(row,31,"+1",function()changeBound(key,1)end)
+            button(row,35,"+16",function()changeBound(key,16)end)
+            button(row,40,"+64",function()changeBound(key,64)end)
+        else
+            button(row,17,"-16",function()changeBound(key,-16)end)
+            button(row,22,"-1",function()changeBound(key,-1)end)
+            button(row,26,"+1",function()changeBound(key,1)end)
+            button(row,30,"+16",function()changeBound(key,16)end)
+        end
+    end
+    button(11,1,"Y MIN -64",function()draft.minY=-64;dirty=true;feedback="Unsaved minimum Y: -64" end)
+    button(11,15,"SAVE",saveDraft,colors.lime)
+    button(11,24,"CANCEL",cancelDraft,colors.orange)
+    at(12,1,validZone(draft) and "Bounds valid" or "Invalid bounds",validZone(draft) and colors.lime or colors.red)
+    at(13,1,"Inclusive corners; exclude all base structures",colors.gray)
+    at(height,1,feedback,colors.yellow)
+end
+
 local function draw()
     local width,height=monitor.getSize()
     touches={}
@@ -208,11 +388,16 @@ local function draw()
         at(row,col,value,color or colors.cyan)
         touches[#touches+1]={row=row,left=col,right=col+#value-1,fn=fn}
     end
+    if screen=="mines" then
+        if width<36 or height<15 then at(1,1,"Larger monitor needed",colors.yellow);return end
+        drawMineSetup(width,height,at,button);return
+    end
     local ids,online={},0
     for id,d in pairs(drones) do ids[#ids+1]=id;if isLive(d) then online=online+1 end end
     table.sort(ids)
     at(1,1,"HIVE | FLEET CONTROL",colors.lime)
-    at(2,1,"Online: "..online.."/"..#ids.." | v0.6.0")
+    if width>=36 and height>=15 then button(1,width-6,"MINES",openSetup) end
+    at(2,1,"Online: "..online.."/"..#ids.." | v0.6.1")
     if #ids==0 then at(4,1,"Waiting for drones...",colors.gray);return end
     if width<36 or height<15 then
         at(4,1,"Use a larger advanced monitor",colors.yellow)

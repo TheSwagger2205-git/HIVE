@@ -1,4 +1,4 @@
--- HIVE v0.6.0: bounded strip mining + face-connected vein following.
+-- HIVE v0.6.1: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -60,6 +60,7 @@ local function telemetry()
             mine = state.mine, lane = state.lane, lanes = state.lanes,
             segment = state.segment or 0, expanding = autoExpand,
             kind = state.kind or "strip", layers = state.layers or 0,
+            homeX=home and home.x,homeY=home and home.y,homeZ=home and home.z,
             remote = hqID ~= nil, hq = hqID, busy = jobRunning == true
         }, protocol)
         local pos = x and string.format("%d, %d, %d", x, y, z) or "GPS unavailable"
@@ -668,27 +669,45 @@ end
 
 local function getZone(mineName)
     local protocol="HIVE.mine.v1"
+    local function request(id)
+        rednet.send(id,{type="zone_request",name=mineName},protocol)
+        local deadline=os.clock()+5
+        while os.clock()<deadline do
+            local sender,msg=rednet.receive(protocol,math.max(0,deadline-os.clock()))
+            if not sender then break end
+            if sender==id and type(msg)=="table" then
+                if msg.type=="zone_missing" and msg.name==mineName then return nil,"missing" end
+                if msg.type=="zone" and type(msg.zone)=="table" and msg.zone.name==mineName then
+                    local q=msg.zone
+                    for _,k in ipairs({"minX","maxX","minY","maxY","minZ","maxZ"}) do
+                        local n=q[k]
+                        assert(type(n)=="number" and n==math.floor(n) and math.abs(n)<math.huge,
+                            "Invalid mine bounds")
+                    end
+                    assert(q.minX<=q.maxX and q.minY<=q.maxY and q.minZ<=q.maxZ
+                        and q.maxX-q.minX<256 and q.maxZ-q.minZ<256
+                        and q.minY>=-64 and q.maxY<=319,"Invalid mine extent")
+                    return q
+                end
+            end
+        end
+        return nil,"timeout"
+    end
+    -- HQ-managed definitions are authoritative for a paired drone. Only use
+    -- an external registry when HQ explicitly says the name is not managed.
+    if not hqID then
+        local saved=readData("/hive/hq.dat")
+        if saved and type(saved.id)=="number" then hqID=saved.id end
+    end
+    if hqID then
+        local q,why=request(hqID)
+        if q then return q end
+        if why~="missing" then return nil,"HQ mine registry offline" end
+    end
     local id=rednet.lookup(protocol,mineName)
     if not id then return nil,"Mine registry offline: "..mineName end
-    rednet.send(id,{type="zone_request",name=mineName},protocol)
-    local deadline=os.clock()+5
-    while os.clock()<deadline do
-        local sender,msg=rednet.receive(protocol,math.max(0,deadline-os.clock()))
-        if not sender then break end
-        if sender==id and type(msg)=="table" and msg.type=="zone" and type(msg.zone)=="table"
-            and msg.zone.name==mineName then
-            local q=msg.zone
-            for _,k in ipairs({"minX","maxX","minY","maxY","minZ","maxZ"}) do
-                local n=q[k]
-                assert(type(n)=="number" and n==math.floor(n) and math.abs(n)<math.huge,
-                    "Invalid mine bounds")
-            end
-            assert(q.minX<=q.maxX and q.minY<=q.maxY and q.minZ<=q.maxZ
-                and q.maxX-q.minX<256 and q.maxZ-q.minZ<256
-                and q.minY>=-64 and q.maxY<=319,"Invalid mine extent")
-            return q
-        end
-    end
+    local q=request(id)
+    if q then return q end
     return nil,"Mine registry did not respond"
 end
 
@@ -1136,7 +1155,7 @@ local function jobLoop()
     end
 end
 
-print("HIVE v0.6.0 | " .. name)
+print("HIVE v0.6.1 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")

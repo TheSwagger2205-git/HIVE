@@ -115,3 +115,9 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 - STRIP/QUARRY mode selector with square size and inclusive top/bottom Y.
 - Exact quarry cuboid constrained to the registered mining zone; layer-by-layer serpentine excavation and separate layer checkpoints. No expansion or outside-footprint vein excursions in quarry mode.
 - Automatic docking, refuelling, pause, resume and recall remain available for quarry jobs.
+
+### v0.6.1 – Headquarters mine configuration
+
+- Touchscreen mine editor with inclusive X/Y/Z min/max, fast minimum Y shortcut, save/cancel and automatic mine names.
+- HQ persists mine definitions and answers zone requests from paired drones. Legacy registries can be imported and turned off afterward.
+- Active mission bounds remain immutable; new assignments use saved bounds upon redeploy.

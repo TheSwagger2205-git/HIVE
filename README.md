@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.6.0 — touchscreen fleet management
+## Current version: v0.6.1 — headquarters mine configuration
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -14,7 +14,7 @@ HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed i
 - Explicit bounded strip-mining missions, optional descent to a target Y, and face-connected ore scanning
 - Breadcrumb return, fuel reserve, and early inventory stop
 - Optional docking mode with cargo unloading, refuelling, and resuming an interrupted mining trip
-- Dedicated GPS mine registries, dig-free transit corridors, and cuboid-restricted automatic mining
+- HQ-managed mine registries (optional standalone legacy registry), dig-free transit corridors, and cuboid-restricted automatic mining
 - Automatic dock GPS registration and saved completed-lane checkpoints
 - Touchscreen mine assignment, deploy, pause, resume, recall and recall-all
 - Strip-mining Y presets and exact-size quarry jobs with top/bottom Y configuration
@@ -128,7 +128,7 @@ This is not a continuous mining scheduler. A new mission must be launched explic
 
 **Use `auto` mode for production-style mining.** The legacy `mine` and `dock` commands are still available for manual testing and do not enforce a mine boundary.
 
-Each mine has a stationary computer with an Ender Modem. The computer advertises a named, inclusive rectangular GPS cuboid. It does not need its own GPS fix and can boot before the GPS hosts (drones still need GPS). It does not need to be physically inside the mine. Install it using two opposite corners:
+Mines can be configured directly on headquarters. Alternatively, a legacy mine can have a stationary computer with an Ender Modem. The computer advertises a named, inclusive rectangular GPS cuboid. It does not need its own GPS fix and can boot before the GPS hosts (drones still need GPS). It does not need to be physically inside the mine. Install it using two opposite corners:
 
 ```sh
 wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.lua mine MINE-01 96 55 110 104 65 124
@@ -177,11 +177,11 @@ The drone repeatedly excavates one lane, returns, unloads and refuels, saves a c
 
 ## Touchscreen fleet management (v0.5)
 
-Update all three roles: headquarters, each drone, and each mine registry. The mine registry needs v0.5 for automatic discovery on the monitor. GPS hosts need no software change. Stop active mining only after return; do not terminate a drone underground to update.
+Update headquarters and each drone. If importing an existing standalone mine, its registry needs v0.5 or later for automatic discovery on the monitor. GPS hosts need no software change. Stop active mining only after return; do not terminate a drone underground to update.
 
 Use a 3×2 (or larger) advanced monitor; the interface needs at least 36×15 characters at text scale 0.5. HQ announces itself as HIVE-HQ on Rednet. An idle drone automatically discovers the HQ and saves its computer ID to `/hive/hq.dat`. Wait for the drone and mine registry to appear, then touch a drone row.
 
-- **MINE>** cycles through online mine registries.
+- **MINE>** cycles through HQ-managed and online legacy mines.
 - **Mining Y ±** sets the strip-mining level inside the selected mine's Y bounds. LEVEL> cycles presets (-58, -16, 0, 16, 48, 60, 96) that fall within the registered Y bounds.
 - **Shaft start ±** is the number of clear blocks forward from the dock before changing vertical level (default 1). It is not the Y coordinate of the shaft. Touch the label for help.
 - **EXP:ON/OFF** chooses forward-only expansion versus fixed mine boundaries. Default is OFF.
@@ -262,3 +262,17 @@ Run `lua tests/smoke.lua` locally with Lua 5.2+ (or `texlua tests/smoke.lua`). T
 The swarm must grow.
 
 To launch expandable mode directly instead of from the monitor, use `/hive/drone.lua auto MINE-01 60 6 expand` (replace mine, Y and shaft distance for your dock). The expansion direction is always the stored dock heading; it cannot turn toward the base.
+
+
+## Mine configuration on headquarters (v0.6.1)
+
+Update HQ and drones together. Leave any old mine registry running until its boundaries have been imported. On the monitor, touch **MINES** to open the setup screen.
+
+- **NEXT** selects another known mine. A discovered external mine shows all six inclusive coordinates.
+- Adjust X min/max, Y min/max and Z min/max using the corresponding buttons. **Y MIN -64** is a quick shortcut for the Overworld's lower build limit. This does not change the selected mining level or dig a shaft.
+- **SAVE** stores this mine on HQ, including imported mines. **CANCEL** discards edits. **FLEET** returns to fleet controls.
+- **NEW** starts an automatically named mine from a registered docking position. The initial draft is not deployable: set both corners away from all base structures. Saving rejects inverted or oversized bounds and zones containing a known registered dock.
+- After saving an imported mine, its standalone registry may be shut down. Paired drones ask HQ for its saved definition first; an explicit missing-name reply permits fallback to an external registry.
+- Recall active drones and wait for them to reach the dock before changing their assignments. Active missions keep their original boundary snapshots; changed boundaries reset their lane/layer plan at the next launch.
+- GPS hosts still need to run. The shaft and transit corridor must be clear all the way to the selected level, and the zone must be away from structures. The editor does not automatically verify terrain or chunk loading.
+- HQ persists the definitions in `/hive/mines.dat`. Mines are available immediately after an HQ restart.
