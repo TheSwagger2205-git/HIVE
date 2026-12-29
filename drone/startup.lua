@@ -1,4 +1,4 @@
--- HIVE v0.4.2: bounded strip mining + face-connected vein following.
+-- HIVE v0.4.3: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -18,6 +18,7 @@ local autoMode = mode == "auto"
 local dockMode = mode == "dock" or autoMode
 local tracked, initialForward, zone, home, gpsMismatch
 local gpsKnown = true
+local onIdlePosition
 local autoPath = "/hive/auto-progress.dat"
 local homePath = "/hive/home.dat"
 local protocol = "HIVE.telemetry.v1"
@@ -41,6 +42,7 @@ local function telemetry()
             x,y,z = gps.locate(2)
             if x then x,y,z = round(x),round(y),round(z) end
         end
+        if not mode and onIdlePosition and x then onIdlePosition({x=x,y=y,z=z}) end
         local fuel, occupied = turtle.getFuelLevel(), slots()
         rednet.broadcast({
             version = 1, name = os.getComputerLabel() or name,
@@ -130,6 +132,20 @@ local function position()
     if not gpsKnown then return nil end
     return {x=round(x), y=round(y), z=round(z)}
 end
+-- A transient GPS outage is not a movement error. Stay still, publish
+-- WAIT_GPS, and keep retrying indefinitely until a fix returns.
+local function waitPosition()
+    local savedStatus,savedDetail=state.status,state.detail
+    while true do
+        local p=position()
+        if p then
+            state.status,state.detail=savedStatus,savedDetail
+            return p
+        end
+        state.status,state.detail="WAIT_GPS","Waiting for GPS hosts; stationary"
+        sleep(2)
+    end
+end
 local function same(a,b)
     return a and b and a.x==b.x and a.y==b.y and a.z==b.z
 end
@@ -155,8 +171,7 @@ local function inZone(p)
 end
 local function verifyPosition()
     if not autoMode then return true end
-    local actual=position()
-    if not actual then return false,"GPS unavailable: no digging" end
+    local actual=waitPosition()
     if not same(actual,tracked) then
         gpsMismatch=true
         return false,"GPS mismatch: manual recovery"
@@ -297,7 +312,7 @@ end
 local function serviceDock()
     if #trail ~= 0 then return false, "Not at launch dock" end
     if autoMode then
-        local actual = position()
+        local actual = waitPosition()
         if not same(actual, home) then
             dockFailure = "Cannot verify registered dock GPS"
             return false, dockFailure
@@ -566,14 +581,14 @@ local activePath="/hive/auto-active.dat"
 local function validPoint(p)
     return type(p)=="table" and type(p.x)=="number" and type(p.y)=="number" and type(p.z)=="number"
 end
-local function registerHome()
+local function registerHome(fix)
     home=readData(homePath)
     if home then
         assert(validPoint(home),"Invalid saved dock")
         return home
     end
     if not checkDock() then return nil end
-    local p=position()
+    local p=fix or position()
     if p then saveData(homePath,p); home=p end
     return home
 end
@@ -581,7 +596,7 @@ end
 local function getZone(mineName)
     local protocol="HIVE.mine.v1"
     local id=rednet.lookup(protocol,mineName)
-    assert(id,"Mine registry offline: "..mineName)
+    if not id then return nil,"Mine registry offline: "..mineName end
     rednet.send(id,{type="zone_request",name=mineName},protocol)
     local deadline=os.clock()+5
     while os.clock()<deadline do
@@ -601,7 +616,7 @@ local function getZone(mineName)
             return q
         end
     end
-    error("Mine registry didn't respond",0)
+    return nil,"Mine registry did not respond"
 end
 
 local function finishReturn(reason)
@@ -612,7 +627,7 @@ local function finishReturn(reason)
     end
     local ok,err=face(0)
     if not ok then state.status,state.detail="BLOCKED",err; return false end
-    if not same(position(),home) then
+    if not same(waitPosition(),home) then
         state.status,state.detail="RECOVERY","Home GPS verification failed"
         return false
     end
@@ -625,17 +640,17 @@ end
 
 local function calibrate()
     if turtle.inspect() then return false,"Dock departure must be clear" end
-    local start=position()
+    local start=waitPosition()
     if not same(start,home) then return false,"Not at registered dock" end
     local ok,err=turtle.forward()
     if not ok then return false,err or "Calibration forward failed" end
-    local ahead=position()
+    local ahead=waitPosition()
     ok,err=turtle.back()
     if not ok then
         tracked=ahead
         return false,err or "Calibration return failed"
     end
-    tracked=position()
+    tracked=waitPosition()
     if not same(tracked,home) then return false,"Calibration did not return home" end
     if not ahead or ahead.y~=home.y or math.abs(ahead.x-home.x)+math.abs(ahead.z-home.z)~=1 then
         return false,"GPS heading calibration failed"
@@ -752,7 +767,42 @@ local function autoMine()
     saveData(activePath,{active=false})
 end
 
-print("HIVE v0.4.2 | " .. name)
+local function launchAuto()
+    state.status,state.detail="STARTING","Checking dock and GPS"
+    tracked=waitPosition()
+    if not registerHome(tracked) then
+        state.status,state.detail="DOCK_ERROR","Place turtle between fuel and output chests"
+        return
+    end
+    if not same(tracked,home) then
+        state.status,state.detail="RECOVERY","Not at registered home; recover manually first"
+        return
+    end
+    state.mine=lengthArg
+    while not zone do
+        state.status,state.detail="WAIT_MINE","Waiting for "..lengthArg
+        local ok,result,err=pcall(getZone,lengthArg)
+        if not ok then
+            state.status,state.detail="ZONE_ERROR",tostring(result)
+            return
+        end
+        zone=result
+        if not zone then state.detail=err or state.detail;sleep(2) end
+    end
+    if targetY<zone.minY or targetY>zone.maxY or inZone(home) then
+        state.status,state.detail="ZONE_ERROR","Mining Y outside bounds or dock inside mine"
+        return
+    end
+    -- Recheck after a long registry wait; never start from a moved dock.
+    tracked=waitPosition()
+    if not same(tracked,home) then
+        state.status,state.detail="RECOVERY","Dock moved during startup"
+        return
+    end
+    autoMine()
+end
+
+print("HIVE v0.4.3 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")
@@ -770,6 +820,14 @@ if mode == nil then
             end
         elseif savedHome then
             state.detail="Registered dock: "..savedHome.x..","..savedHome.y..","..savedHome.z
+        else
+            state.detail="Waiting for dock and GPS"
+            onIdlePosition=function(fix)
+                if registerHome(fix) then
+                    state.detail="Registered dock: "..home.x..","..home.y..","..home.z
+                    onIdlePosition=nil
+                end
+            end
         end
     end
     telemetry()
@@ -779,13 +837,7 @@ elseif autoMode then
     assert(targetY and targetY%1==0 and targetY>=-64 and targetY<=319,"Specify integer mining Y")
     assert((not shaftArg or tonumber(shaftArg)) and shaftOffset%1==0 and shaftOffset>=1 and shaftOffset<=512,
         "Shaft offset must be an integer from 1 to 512")
-    zone=getZone(lengthArg)
-    assert(targetY>=zone.minY and targetY<=zone.maxY,"Mining Y outside mine bounds")
-    assert(registerHome(),"Place turtle between fuel and output chests to register home")
-    tracked=position()
-    assert(same(tracked,home),"Not at registered home; recover manually first")
-    assert(not inZone(home),"Dock must be outside mining zone")
-    parallel.waitForAll(telemetry,autoMine)
+    parallel.waitForAll(telemetry,launchAuto)
 elseif mode == "mine" or mode == "dock" then
     if not length or length % 1 ~= 0 or length < 1 or length > 64 then
         error("Length must be an integer from 1 to 64.", 0)

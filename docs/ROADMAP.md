@@ -80,3 +80,10 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 - Existing automatic lane checkpoints restart once under the ore traversal revision.
 
 - Mine registry startup hotfix: configured absolute bounds no longer require a GPS fix on the registry itself; drone GPS checks are unchanged.
+
+### v0.4.3 – GPS recovery
+
+- Auto launches wait for a valid GPS fix and mine registry; idle dock registration retries on new GPS fixes.
+- Temporary GPS outages pause excavation without motion and automatically resume only after the recovered location matches expected coordinates.
+- Dock servicing and heading calibration wait for GPS as necessary. GPS mismatches still require manual recovery.
+- Next: monitor-based fleet control (start/assign missions, pause, safely recall, and inspect drones). No remote commands are accepted yet.

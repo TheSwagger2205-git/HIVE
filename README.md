@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.4.2 — dedicated mines and continuous mining
+## Current version: v0.4.3 — dedicated mines and continuous mining
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -165,9 +165,9 @@ The drone repeatedly excavates one lane, returns, unloads and refuels, saves a c
 
 ### Restart behaviour and safeguards
 
-- Completed lanes are saved in `/hive/auto-progress.dat`. At rest, reboot starts telemetry only. Explicitly rerun the same auto command to continue from the next completed checkpoint.
+- Completed lanes are saved in `/hive/auto-progress.dat`. At rest, reboot starts telemetry only. Explicitly rerun the same auto command to continue from the next completed checkpoint. Idle drones also retry GPS-based home registration when sitting at an unregistered dock.
 - If interrupted during travel or mining, the active marker indicates recovery is needed. Locate and move the turtle back to its registered dock, face the original direction, then rerun the same auto command. The incomplete lane is retried rather than guessing the remaining movement history.
-- GPS loss prevents further digging, and a mismatch between GPS and the tracked position stops movement for manual recovery. GPS is verified before digging, while clear transit telemetry reports movement-tracked coordinates.
+- GPS loss pauses excavation in WAIT_GPS and retries indefinitely (without moving while waiting). If the recovered fix matches the tracked position, it resumes automatically; a mismatch stops motion for manual recovery. A commanded auto mission also waits at startup for a GPS fix and a reachable mine registry (WAIT_MINE), instead of crashing. GPS is verified before digging, while clear transit telemetry reports movement-tracked coordinates.
 - Keep the dock, transit shaft, mine zone, GPS hosts and mine registry chunk-loaded. HIVE cannot force-load chunks itself. For creative tests, use vanilla `/forceload` over the needed X/Z regions. Closed single-player worlds cannot continue mining.
 - The mine registry is a trusted-world service, not authenticated. Do not rely on it to protect a base on an adversarial multiplayer server. Keep players and contraptions from moving turtles during a mission; GPS does not measure orientation.
 - Do not use manual mining modes near your base; they intentionally retain the original behavior.

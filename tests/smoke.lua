@@ -347,6 +347,7 @@ local function autoTest(options)
     local disk,serialized=options.disk or {}, options.serialized or {}
     local sequence=#serialized
     local packet,unloaded,dug,moves=nil,0,0,0
+    local waiting,lookupCalls,inMission=0,0,false
     local zone={name="MINE-01",minX=-3,maxX=3,minY=76,maxY=78,minZ=3,maxZ=6}
     local mineY=77
     if options.offset then zone.minZ,zone.maxZ,zone.minY,zone.maxY,mineY=7,10,74,76,75 end
@@ -381,6 +382,7 @@ local function autoTest(options)
         local a,b,c=nextPos(dir)
         local k=key(a,b,c)
         if not world[k] then return false,"No block" end
+        assert(not (options.loseGPS and z>=3 and waiting<2),"Dug while GPS was unavailable")
         local inside=a>=zone.minX and a<=zone.maxX and b>=zone.minY and b<=zone.maxY
             and c>=zone.minZ and c<=zone.maxZ
         assert(inside or world[k].name:match("_ore$"),"Dug non-ore outside authorized zone")
@@ -418,10 +420,17 @@ local function autoTest(options)
     end
     local env={
         turtle=mockTurtle,peripheral=peripheralMock,
-        gps={locate=function()if options.loseGPS and z>=3 then return nil end;return x,y,z end},
+        gps={locate=function()
+            if (options.loseGPS and z>=3 or options.initialGPS and z==0) and waiting<2 then return nil end
+            return x,y,z
+        end},
         os={getComputerLabel=function()return "HIVE-AUTO"end,clock=function()return 0 end},
         rednet={
-            open=function()end,lookup=function(protocol,name)assert(name=="MINE-01");return 9 end,
+            open=function()end,lookup=function(protocol,name)
+                assert(name=="MINE-01");lookupCalls=lookupCalls+1
+                if options.registryDelay and lookupCalls<=2 then return nil end
+                return 9
+            end,
             send=function()end,receive=function()return 9,{type="zone",zone=zone}end,
             broadcast=function(data)packet=data end
         },
@@ -440,8 +449,8 @@ local function autoTest(options)
         },
         term={setCursorPos=function()end,clearLine=function()end,getSize=function()return 39,13 end,write=function()end},
         print=function()end,
-        parallel={waitForAll=function(telemetry,mine)mine();telemetry()end},
-        sleep=function()error(sentinel)end
+        parallel={waitForAll=function(telemetry,mine)inMission=true;mine();inMission=false;telemetry()end},
+        sleep=function()if inMission then waiting=waiting+1;assert(waiting<20,"Unexpected retry loop") else error(sentinel) end end
     }
     ok,err=run("drone/startup.lua",env,"auto","MINE-01",tostring(mineY),options.offset and tostring(options.offset))
     assert(not ok and err==sentinel,tostring(err))
@@ -449,7 +458,7 @@ local function autoTest(options)
     assert(world[edgeStone],"Non-ore boundary block removed")
     if packet.status=="ZONE_DONE" and dug>0 then assert(not world[edgeOre],"Connected boundary ore was missed") end
     if options.offset then assert(world["0,76,1"],"Old shaft route was excavated") end
-    return packet,dug,moves,disk,serialized,unloaded
+    return packet,dug,moves,disk,serialized,unloaded,waiting
 end
 local auto,dug,moves,disk,serialized,unloaded=autoTest()
 assert(auto.status=="ZONE_DONE" and auto.lanes==3 and auto.lane==3 and auto.ore==2)
@@ -460,8 +469,11 @@ auto,dug,moves,disk,serialized=autoTest({blocked=true})
 assert(auto.status=="RETURNED" and dug==0 and auto.detail:find("blocked"))
 auto,dug=autoTest({disk=disk,serialized=serialized})
 assert(auto.status=="ZONE_DONE" and dug>0)
-auto,dug=autoTest({loseGPS=true})
-assert(auto.status=="RETURNED" and dug==1 and auto.detail:find("GPS"),"GPS loss did not stop digging")
+local retries
+auto,dug,moves,disk,serialized,unloaded,retries=autoTest({loseGPS=true})
+assert(auto.status=="ZONE_DONE" and auto.ore==2 and retries>=2,"GPS recovery did not resume mission")
+auto,dug,moves,disk,serialized,unloaded,retries=autoTest({initialGPS=true,registryDelay=true})
+assert(auto.status=="ZONE_DONE" and retries>=4,"Startup did not wait for GPS and registry")
 auto,dug,moves=autoTest({offset=6})
 assert(auto.status=="ZONE_DONE" and dug>0 and auto.lanes==3,"Configurable shaft mission failed")
 auto,dug,moves=autoTest({longVein=true})
