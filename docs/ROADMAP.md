@@ -66,3 +66,8 @@ Do not deploy unattended in survival yet. Liquids and falling blocks can still o
 - [ ] Test an interrupted mission in creative only; manually recover to the dock and rerun.
 
 Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded chunks, or safe construction. Mid-lane restart recovery, remote recall, automatic expansion beyond configured bounds and collision-free fleet scheduling remain planned.
+
+### v0.4.1
+
+- Configurable clear horizontal distance from the registered docking position to the shaft, using `auto MINE Y [SHAFT_OFFSET]` (default 1).
+- Test an existing shaft six blocks ahead of the dock; the original one-block-offset path must remain untouched.

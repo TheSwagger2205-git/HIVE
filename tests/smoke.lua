@@ -348,15 +348,20 @@ local function autoTest(options)
     local sequence=#serialized
     local packet,unloaded,dug,moves=nil,0,0,0
     local zone={name="MINE-01",minX=-3,maxX=3,minY=76,maxY=78,minZ=3,maxZ=6}
+    local mineY=77
+    if options.offset then zone.minZ,zone.maxZ,zone.minY,zone.maxY,mineY=7,10,74,76,75 end
     local function key(a,b,c)return a..","..b..","..c end
     world["0,78,0"]={name="minecraft:chest"}
     world["0,76,0"]={name="minecraft:chest"}
     for a=-3,3 do
-        for c=3,6 do world[key(a,77,c)]={name="minecraft:stone"} end
+        for c=zone.minZ,zone.maxZ do world[key(a,mineY,c)]={name="minecraft:stone"} end
     end
-    world["3,77,4"]={name="minecraft:diamond_ore"}
-    world["4,77,4"]={name="minecraft:diamond_ore"} -- just outside zone
-    world["0,77,7"]={name="minecraft:stone"} -- far boundary
+    world[key(3,mineY,zone.minZ+1)]={name="minecraft:diamond_ore"}
+    local edgeOre=key(4,mineY,zone.minZ+1)
+    local edgeStone=key(0,mineY,zone.maxZ+1)
+    world[edgeOre]={name="minecraft:diamond_ore"}
+    world[edgeStone]={name="minecraft:stone"}
+    if options.offset then world["0,76,1"]={name="minecraft:stone"} end
     if options.blocked then world["0,77,2"]={name="minecraft:stone"} end
     local function atDock()return x==0 and y==77 and z==0 end
     local function nextPos(dir)
@@ -434,10 +439,11 @@ local function autoTest(options)
         parallel={waitForAll=function(telemetry,mine)mine();telemetry()end},
         sleep=function()error(sentinel)end
     }
-    ok,err=run("drone/startup.lua",env,"auto","MINE-01","77")
+    ok,err=run("drone/startup.lua",env,"auto","MINE-01",tostring(mineY),options.offset and tostring(options.offset))
     assert(not ok and err==sentinel,tostring(err))
     assert(atDock() and heading==0,"Auto did not return to home")
-    assert(world["4,77,4"] and world["0,77,7"],"Boundary blocks removed")
+    assert(world[edgeOre] and world[edgeStone],"Boundary blocks removed")
+    if options.offset then assert(world["0,76,1"],"Old shaft route was excavated") end
     return packet,dug,moves,disk,serialized,unloaded
 end
 local auto,dug,moves,disk,serialized,unloaded=autoTest()
@@ -451,6 +457,8 @@ auto,dug=autoTest({disk=disk,serialized=serialized})
 assert(auto.status=="ZONE_DONE" and dug>0)
 auto,dug=autoTest({loseGPS=true})
 assert(auto.status=="RETURNED" and dug==1 and auto.detail:find("GPS"),"GPS loss did not stop digging")
+auto,dug,moves=autoTest({offset=6})
+assert(auto.status=="ZONE_DONE" and dug>0 and auto.lanes==3,"Configurable shaft mission failed")
 -- Validate mine registry response and normalized corners.
 local sent
 ok,err=run("mine/startup.lua",{

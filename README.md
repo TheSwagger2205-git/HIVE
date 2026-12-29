@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.4.0 — dedicated mines and continuous mining
+## Current version: v0.4.1 — dedicated mines and continuous mining
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -156,6 +156,8 @@ On the turtle, stop idle telemetry with Ctrl+T, then run:
 ```sh
 /hive/drone.lua auto MINE-01 60
 ```
+
+Optionally append a shaft offset to the command: `/hive/drone.lua auto MINE-01 60 6` travels six clear blocks straight ahead of the dock before changing Y instead of the default one block. The shaft must be before the near edge of the authorized zone. All of these access blocks must already be clear.
 
 The drone repeatedly excavates one lane, returns, unloads and refuels, saves a completed-lane checkpoint, and launches the next lane. It also services itself mid-lane as needed. When there are no more lanes it stays docked and reports ZONE_DONE. It does not start a new lane after a mission failure. Assign one drone per mine and Y level for now; automatic area reservations between drones are not implemented. Choose separated Y bands if several levels use overlapping cuboids, because vein excursions can span several blocks.
 

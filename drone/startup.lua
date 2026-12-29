@@ -1,4 +1,4 @@
--- HIVE v0.4.0: bounded strip mining + face-connected vein following.
+-- HIVE v0.4.1: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -11,7 +11,8 @@ if not name then
     os.setComputerLabel(name)
 end
 
-local mode, lengthArg, depthArg = ...
+local mode, lengthArg, depthArg, shaftArg = ...
+local shaftOffset = tonumber(shaftArg) or 1
 local length, targetY = tonumber(lengthArg), tonumber(depthArg)
 local autoMode = mode == "auto"
 local dockMode = mode == "dock" or autoMode
@@ -639,7 +640,7 @@ local function autoMine()
             vMin,vMax=math.min(vMin,v),math.max(vMax,v)
         end
     end
-    if uMin<hu+2 or hv<vMin or hv>vMax or uMin-hu>512 or math.abs(home.y-targetY)>160 then
+    if uMin<hu+shaftOffset+1 or hv<vMin or hv>vMax or uMin-hu>512 or math.abs(home.y-targetY)>160 then
         state.status,state.detail="ZONE_ERROR","Mine must be ahead and aligned; clear shaft required"
         return
     end
@@ -675,14 +676,17 @@ local function autoMine()
     end
     local function doLane(v)
         state.status,state.detail="DEPLOYING","Clear corridor to mine"
-        local yes,why=transit(0)
-        if not yes then return false,why end
+        local yes,why
+        for _=1,shaftOffset do
+            yes,why=transit(0)
+            if not yes then return false,why end
+        end
         local vertical=targetY<home.y and 5 or 4
         for _=1,math.abs(targetY-home.y) do
             yes,why=transit(vertical)
             if not yes then return false,why end
         end
-        for _=1,uMin-hu-2 do
+        for _=1,uMin-hu-shaftOffset-1 do
             yes,why=transit(0)
             if not yes then return false,why end
         end
@@ -719,12 +723,12 @@ local function autoMine()
     saveData(activePath,{active=false})
 end
 
-print("HIVE v0.4.0 | " .. name)
+print("HIVE v0.4.1 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")
     print("Dock: /hive/drone.lua dock LENGTH [Y]")
-    print("Auto: /hive/drone.lua auto MINE Y")
+    print("Auto: /hive/drone.lua auto MINE Y [SHAFT_OFFSET]")
     -- First boot at a complete docking bay registers its GPS position without moving.
     if fs and textutils and turtle.inspectUp and turtle.inspectDown then
         local savedHome=registerHome()
@@ -744,6 +748,8 @@ elseif autoMode then
     assert(lengthArg and lengthArg:match("^[%w_-]+$") and #lengthArg<=32,
         "Usage: /hive/drone.lua auto MINE Y")
     assert(targetY and targetY%1==0 and targetY>=-64 and targetY<=319,"Specify integer mining Y")
+    assert((not shaftArg or tonumber(shaftArg)) and shaftOffset%1==0 and shaftOffset>=1 and shaftOffset<=512,
+        "Shaft offset must be an integer from 1 to 512")
     zone=getZone(lengthArg)
     assert(targetY>=zone.minY and targetY<=zone.maxY,"Mining Y outside mine bounds")
     assert(registerHome(),"Place turtle between fuel and output chests to register home")
