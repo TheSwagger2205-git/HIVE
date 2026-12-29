@@ -1,4 +1,4 @@
--- HIVE v0.4.2 dedicated mine registry, GPS startup hotfix. No movement or chunk loading.
+-- HIVE v0.5.0 dedicated mine registry. No movement or chunk loading.
 local name, x1, y1, z1, x2, y2, z2 = ...
 assert(name and #name <= 32 and name:match("^[%w_-]+$"), "Usage: mine NAME X1 Y1 Z1 X2 Y2 Z2")
 local function integer(v)
@@ -26,7 +26,7 @@ print(("X %d..%d | Y %d..%d | Z %d..%d"):format(zone.minX,zone.maxX,zone.minY,zo
 print("Awaiting drone requests")
 while true do
     local id, msg = rednet.receive(protocol)
-    if type(msg) == "table" and msg.type == "zone_request" and msg.name == name then
+    if type(msg) == "table" and ((msg.type == "zone_request" and msg.name == name) or msg.type == "discover") then
         rednet.send(id, {type="zone", zone=zone}, protocol)
     end
 end

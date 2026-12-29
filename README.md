@@ -4,18 +4,19 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.4.4 — dedicated mines and continuous mining
+## Current version: v0.5.0 — touchscreen fleet management
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
 - Live coordinates, fuel, inventory slot usage, and online/offline status
-- Automatic dashboard pagination for multiple drones
+- Selectable fleet pages and touchscreen drone controls
 - Single-line role installer with automatic startup
 - Explicit bounded strip-mining missions, optional descent to a target Y, and face-connected ore scanning
 - Breadcrumb return, fuel reserve, and early inventory stop
 - Optional docking mode with cargo unloading, refuelling, and resuming an interrupted mining trip
 - Dedicated GPS mine registries, dig-free transit corridors, and cuboid-restricted automatic mining
 - Automatic dock GPS registration and saved completed-lane checkpoints
+- Touchscreen mine assignment, deploy, pause, resume, recall and recall-all
 - No movement on boot; interrupted mid-lane movement is not automatically recovered
 
 ## Quick start
@@ -172,6 +173,27 @@ The drone repeatedly excavates one lane, returns, unloads and refuels, saves a c
 - The mine registry is a trusted-world service, not authenticated. Do not rely on it to protect a base on an adversarial multiplayer server. Keep players and contraptions from moving turtles during a mission; GPS does not measure orientation.
 - Do not use manual mining modes near your base; they intentionally retain the original behavior.
 - To relocate a drone, only while safely stopped at a dock, explicitly clear its home, progress, and active data files **and their .bak copies**, then reinstall or restart at its new dock. This intentionally discards mission history.
+
+## Touchscreen fleet management (v0.5)
+
+Update all three roles: headquarters, each drone, and each mine registry. The mine registry needs v0.5 for automatic discovery on the monitor. GPS hosts need no software change. Stop active mining only after return; do not terminate a drone underground to update.
+
+Use a 3×2 (or larger) advanced monitor; the interface needs at least 36×15 characters at text scale 0.5. HQ announces itself as HIVE-HQ on Rednet. An idle drone automatically discovers the HQ and saves its computer ID to `/hive/hq.dat`. Wait for the drone and mine registry to appear, then touch a drone row.
+
+- **MINE>** cycles through online mine registries.
+- **Y ±** sets the mining level inside the selected mine's Y bounds.
+- **Shaft ±** sets the number of clear forward blocks between dock and shaft (default 1).
+- **DEPLOY** starts the continuous lane mission from its registered dock; assignment settings are saved on HQ.
+- **PAUSE** stops new outbound movements and digs at a safe checkpoint; it does not interrupt an active turtle operation or the safe return path.
+- **RESUME** continues a paused active mission.
+- **RECALL** requests safe return to the registered dock, unload and refuel, then remain idle.
+- **RECALL ALL** sends that request to every currently online paired drone reporting an active mission.
+
+The HQ shows command acknowledgements. Acknowledgement means the drone accepted the request, not that it has finished acting. If GPS is lost while the turtle is mining, recall may wait for a verified GPS fix before it can continue safely. If movement is blocked, the status reports the issue; recover manually if necessary. After an interrupted or recalled lane, re-deploying the same mine/level retries the unfinished lane from the beginning and skips completed checkpoints for the most recent matching assignment (changing mine or level begins a new checkpoint plan).
+
+Mine bounds still limit ordinary excavation. The drone repeats lanes and docking cycles without further input until recalled, blocked, or the configured mine is exhausted. It stays docked rather than excavating arbitrary new territory; automatic zone expansion is planned. Use one drone per mine/level with separate corridors until collision avoidance is implemented.
+
+**Network safety:** Pairing is trust-on-first-use with an HQ computer ID, not cryptographic authentication. Rednet packets can be spoofed. Use HIVE only in a trusted world/network. To move a safely docked drone to another HQ, stop it and intentionally delete `/hive/hq.dat` and `/hive/hq.dat.bak`, then boot it with the intended HQ online. Never delete its home or recovery files while it is away.
 
 ## Updating and stopping
 

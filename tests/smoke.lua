@@ -57,33 +57,48 @@ local controllerPeripheral = {
     end,
     getName = peripheralMock.getName
 }
-local events = 0
+local events,commands = 0,{}
+packet.remote,packet.hq,packet.busy=true,11,false
 ok, err = run("controller/startup.lua", {
     peripheral = controllerPeripheral,
-    colors = {black = 1, white = 2, lime = 3, gray = 4, red = 5, yellow = 6, lightGray = 7},
-    os = {clock = function() return tick end},
-    print = function() end,
-    rednet = {
-        open = function(side) assert(side == "left") end,
-        receive = function(protocol)
-            assert(protocol == "HIVE.telemetry.v1")
-            events = events + 1
-            if events == 1 then return 42, packet end
-            if events == 2 then return 99, {version = 1} end
-            if events == 3 then tick = 16; return nil end
+    colors = {black = 1, white = 2, lime = 3, gray = 4, red = 5, yellow = 6, lightGray = 7, cyan=8, orange=9},
+    os = {
+        clock=function()return tick end,getComputerID=function()return 11 end,
+        startTimer=function()return 1 end,
+        pullEvent=function()
+            events=events+1
+            if events==1 then return "rednet_message",42,packet,"HIVE.telemetry.v1" end
+            if events==2 then return "rednet_message",9,{type="zone",zone={name="MINE-01",minY=57,maxY=63}},"HIVE.mine.v1" end
+            if events==3 then return "monitor_touch","left",31,14 end -- shaft +5
+            if events==4 then return "monitor_touch","left",1,15 end -- deploy
+            if events==5 then return "rednet_message",42,{type="ack",request=commands[1].request,accepted=true,detail="Deploy accepted"},"HIVE.control.v1" end
+            if events==6 then packet.busy=true;packet.status="MINING";return "rednet_message",42,packet,"HIVE.telemetry.v1" end
+            if events==7 then return "monitor_touch","left",12,15 end -- pause
+            if events==8 then return "monitor_touch","left",22,15 end -- resume
+            if events==9 then return "monitor_touch","left",12,16 end -- recall all
+            if events==10 then tick=16;return "timer",1 end
             error(sentinel)
         end
+    },
+    print=function()end,
+    rednet={
+        open=function(side)assert(side=="left")end,
+        host=function(protocol,name)assert(protocol=="HIVE.control.v1" and name=="HIVE-HQ")end,
+        broadcast=function(msg,protocol)assert(protocol=="HIVE.mine.v1" and msg.type=="discover")end,
+        send=function(id,msg,protocol)assert(id==42 and protocol=="HIVE.control.v1");commands[#commands+1]=msg;return true end
     }
 })
-assert(not ok and err == sentinel, tostring(err))
-local function frameContains(frame, value)
-    return table.concat(frame, "\n"):find(value, 1, true) ~= nil
+assert(not ok and err==sentinel,tostring(err))
+local function frameContains(frame,value)
+    return table.concat(frame,"\n"):find(value,1,true)~=nil
 end
-assert(frameContains(frames[1], "Waiting for drones"))
-assert(frameContains(frames[2], "HIVE-001 | IDLE"))
-assert(frameContains(frames[2], "Fuel: 500 | Slots: 1/16"))
-assert(frameContains(frames[3], "Online: 1/1"))
-assert(frameContains(frames[4], "HIVE-001 | OFFLINE"))
+assert(frameContains(frames[1],"Waiting for drones"))
+assert(frameContains(frames[2],"HIVE-001 | IDLE"))
+assert(frameContains(frames[2],"Fuel: 500 | Slots: 1/16"))
+assert(frameContains(frames[3],"Mine: MINE-01"))
+assert(#commands==4 and commands[1].action=="DEPLOY" and commands[1].job.shaft==6 and commands[1].job.y==60)
+assert(commands[2].action=="PAUSE" and commands[3].action=="RESUME" and commands[4].action=="RECALL")
+assert(frameContains(frames[#frames],"HIVE-001 | OFFLINE"))
 
 local called
 ok, err = run("gps/startup.lua", {
@@ -348,6 +363,7 @@ local function autoTest(options)
     local sequence=#serialized
     local packet,unloaded,dug,moves=nil,0,0,0
     local waiting,lookupCalls,inMission=0,0,false
+    local acks,remotePaused={},false
     local zone={name="MINE-01",minX=-3,maxX=3,minY=76,maxY=78,minZ=3,maxZ=6}
     local mineY=77
     if options.offset then zone.minZ,zone.maxZ,zone.minY,zone.maxY,mineY=7,10,74,76,75 end
@@ -397,7 +413,9 @@ local function autoTest(options)
         local a,b,c=nextPos(dir)
         if options.unloaded and c>=5 then return false,"Cannot leave loaded world" end
         if fuel<=0 or inspect(dir) then return false,"Blocked or no fuel" end
-        x,y,z=a,b,c;fuel=fuel-1;moves=moves+1;return true
+        x,y,z=a,b,c;fuel=fuel-1;moves=moves+1
+        if options.remote then coroutine.yield("move") end
+        return true
     end
     local function back()
         heading=(heading+2)%4
@@ -428,14 +446,19 @@ local function autoTest(options)
             if (options.loseGPS and z>=3 or options.initialGPS and z==0) and waiting<2 then return nil end
             return x,y,z
         end},
-        os={getComputerLabel=function()return "HIVE-AUTO"end,clock=function()return 0 end},
+        os={getComputerLabel=function()return "HIVE-AUTO"end,clock=function()return 0 end,getComputerID=function()return 42 end},
         rednet={
             open=function()end,lookup=function(protocol,name)
+                if protocol=="HIVE.control.v1" then assert(name=="HIVE-HQ");return 11 end
                 assert(name=="MINE-01");lookupCalls=lookupCalls+1
                 if options.registryDelay and lookupCalls<=2 then return nil end
                 return 9
             end,
-            send=function()end,receive=function()return 9,{type="zone",zone=zone}end,
+            send=function(id,msg,protocol)if protocol=="HIVE.control.v1" then acks[#acks+1]=msg end end,
+            receive=function(protocol)
+                if protocol=="HIVE.control.v1" then return coroutine.yield("control") end
+                return 9,{type="zone",zone=zone}
+            end,
             broadcast=function(data)packet=data end
         },
         fs={
@@ -454,9 +477,46 @@ local function autoTest(options)
         term={setCursorPos=function()end,clearLine=function()end,getSize=function()return 39,13 end,write=function()end},
         print=function()end,
         parallel={waitForAll=function(telemetry,mine)inMission=true;mine();inMission=false;telemetry()end},
-        sleep=function()if inMission then waiting=waiting+1;assert(waiting<20,"Unexpected retry loop") else error(sentinel) end end
+        sleep=function()if options.remote then coroutine.yield("sleep") elseif inMission then waiting=waiting+1;assert(waiting<20,"Unexpected retry loop") else error(sentinel) end end
     }
-    ok,err=run("drone/startup.lua",env,"auto","MINE-01",tostring(mineY),options.offset and tostring(options.offset))
+    if options.remote then
+        env.parallel.waitForAll=function(telemetry,control,job)
+            local ctrl,worker,report=coroutine.create(control),coroutine.create(job),coroutine.create(telemetry)
+            local function advance(co,...)
+                local good,result=coroutine.resume(co,...)
+                assert(good,tostring(result))
+                return result
+            end
+            local function send(sender,action,request,mission)
+                return advance(ctrl,sender,{type="command",action=action,request=request,job=mission})
+            end
+            assert(advance(ctrl)=="control")
+            send(99,"DEPLOY","spoof",{mine="MINE-01",y=mineY,shaft=1})
+            assert(#acks==0,"Accepted command from unpaired sender")
+            send(11,"DEPLOY","start",{mine="MINE-01",y=mineY,shaft=1})
+            assert(acks[1] and acks[1].accepted)
+            local recalled=false
+            for _=1,1000 do
+                advance(worker)
+                advance(report)
+                if z>=3 and not remotePaused then
+                    send(11,"PAUSE","pause")
+                    local before=moves
+                    advance(worker);advance(report)
+                    assert(packet.status=="PAUSED" and moves==before,"Pause failed to stop movement")
+                    send(11,"RESUME","resume")
+                    remotePaused=true
+                elseif z>=4 and remotePaused and not recalled then
+                    send(11,"RECALL","recall");recalled=true
+                end
+                if packet.status=="RECALLED" and atDock() then error(sentinel) end
+            end
+            error("Remote mission did not recall")
+        end
+        ok,err=run("drone/startup.lua",env)
+    else
+        ok,err=run("drone/startup.lua",env,"auto","MINE-01",tostring(mineY),options.offset and tostring(options.offset))
+    end
     assert(not ok and err==sentinel,tostring(err))
     assert(atDock() and heading==0,"Auto did not return to home")
     assert(world[edgeStone],"Non-ore boundary block removed")
@@ -484,13 +544,15 @@ auto,dug,moves=autoTest({longVein=true})
 assert(auto.status=="ZONE_DONE" and auto.ore==31,"Long connected vein was not fully mined")
 auto,dug,moves=autoTest({unloaded=true})
 assert(auto.status=="OUT_OF_BOUNDS" and auto.detail:find("chunk 0,0",1,true),"Unloaded chunk was not reported")
+auto,dug,moves=autoTest({remote=true})
+assert(auto.status=="RECALLED" and dug>0 and auto.busy==false,"Remote recall did not end mission")
 -- Validate mine registry response and normalized corners.
 local sent
 ok,err=run("mine/startup.lua",{
     peripheral=peripheralMock,gps={locate=function()error("Registry must not require GPS")end},
     os={setComputerLabel=function()end},print=function()end,
     rednet={open=function()end,host=function(protocol,name)assert(name=="MINE-01")end,
-        receive=function()if sent then error(sentinel) end;return 7,{type="zone_request",name="MINE-01"}end,
+        receive=function()if sent then error(sentinel) end;return 7,{type="discover"}end,
         send=function(id,msg)assert(id==7);sent=msg end}
 },"MINE-01","3","78","6","-3","76","3")
 assert(not ok and err==sentinel,tostring(err))

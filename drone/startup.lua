@@ -1,4 +1,4 @@
--- HIVE v0.4.4: bounded strip mining + face-connected vein following.
+-- HIVE v0.5.0: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -18,6 +18,8 @@ local autoMode = mode == "auto"
 local dockMode = mode == "dock" or autoMode
 local tracked, initialForward, zone, home, gpsMismatch
 local gpsKnown = true
+local hqID, pendingJob, jobRunning, pauseRequested, recallRequested
+local controlProtocol = "HIVE.control.v1"
 local onIdlePosition
 local autoPath = "/hive/auto-progress.dat"
 local homePath = "/hive/home.dat"
@@ -42,7 +44,7 @@ local function telemetry()
             x,y,z = gps.locate(2)
             if x then x,y,z = round(x),round(y),round(z) end
         end
-        if not mode and onIdlePosition and x then onIdlePosition({x=x,y=y,z=z}) end
+        if not mode and not autoMode and onIdlePosition and x then onIdlePosition({x=x,y=y,z=z}) end
         local fuel, occupied = turtle.getFuelLevel(), slots()
         rednet.broadcast({
             version = 1, name = os.getComputerLabel() or name,
@@ -51,7 +53,8 @@ local function telemetry()
             fuel = fuel, fuelLimit = turtle.getFuelLimit(), occupied = occupied,
             ore = state.ore, blocks = state.blocks,
             progress = state.progress, length = state.length, docks = state.docks,
-            mine = state.mine, lane = state.lane, lanes = state.lanes
+            mine = state.mine, lane = state.lane, lanes = state.lanes,
+            remote = hqID ~= nil, hq = hqID, busy = jobRunning == true
         }, protocol)
         local pos = x and string.format("%d, %d, %d", x, y, z) or "GPS unavailable"
         term.setCursorPos(1, 4)
@@ -134,15 +137,16 @@ local function position()
 end
 -- A transient GPS outage is not a movement error. Stay still, publish
 -- WAIT_GPS, and keep retrying indefinitely until a fix returns.
-local function waitPosition()
+local function waitPosition(cancelable)
     local savedStatus,savedDetail=state.status,state.detail
     while true do
+        if cancelable and recallRequested then return nil end
         local p=position()
         if p then
             state.status,state.detail=savedStatus,savedDetail
             return p
         end
-        state.status,state.detail="WAIT_GPS","Waiting for GPS hosts; stationary"
+        state.status,state.detail="WAIT_GPS",recallRequested and "Recall pending; waiting for GPS" or "Waiting for GPS hosts; stationary"
         sleep(2)
     end
 end
@@ -236,6 +240,21 @@ local function orient(dir)
     if dir < 4 then return face(dir) end
     return true
 end
+-- Cooperative controls are checked only between turtle operations. Return
+-- movements never wait on PAUSE; RECALL must be able to unwind the trail.
+local function controlGate()
+    if recallRequested then return false,"Recall requested" end
+    local waited=false
+    if pauseRequested then
+        waited=true
+        local savedStatus,savedDetail=state.status,state.detail
+        state.status,state.detail="PAUSED","Paused by headquarters"
+        while pauseRequested and not recallRequested do sleep(0.5) end
+        state.status,state.detail=savedStatus,savedDetail
+    end
+    if recallRequested then return false,"Recall requested" end
+    return true,nil,waited
+end
 local function ready()
     local fuel = turtle.getFuelLevel()
     -- One outbound move now, all breadcrumb moves back, plus a buffer.
@@ -247,7 +266,9 @@ local function ready()
 end
 
 local function reserve()
-    local ok, reason = ready()
+    local ok, reason = controlGate()
+    if not ok then return false,reason end
+    ok, reason = ready()
     if ok or not dockMode then return ok, reason end
     ok, reason = serviceAndResume(reason)
     if not ok then return false, reason end
@@ -280,6 +301,13 @@ local function step(dir, oreOnly)
         end
         ok, err = safeDig(dir, oreOnly)
         if not ok then return false, err end
+        local waited
+        ok, err, waited = controlGate()
+        if not ok then return false, err end
+        if waited then
+            ok,err=safeDig(dir,oreOnly)
+            if not ok then return false,err end
+        end
         -- GPS lookup may yield; inspect again right before the dig. Outside the
         -- cuboid only a currently recognized ore may be broken, never host rock.
         present, block = inspect()
@@ -297,6 +325,13 @@ local function step(dir, oreOnly)
     if oreOnly and not minedOre then return false, "Ore disappeared" end
     ok, err = safeDig(dir, oreOnly)
     if not ok then return false, err end
+    local waited
+    ok, err, waited = controlGate()
+    if not ok then return false, err end
+    if waited then
+        ok,err=safeDig(dir,oreOnly)
+        if not ok then return false,err end
+    end
     ok, err = move()
     if not ok then return false, moveFailure(err,dir,"Move failed") end
     noteMove(dir)
@@ -424,6 +459,8 @@ end
 
 -- Travel along an existing path without digging. Record only successful moves.
 local function clearMove(dir)
+    local permitted,why=controlGate()
+    if not permitted then return false,why end
     if gpsMismatch then return false, "GPS mismatch: manual recovery" end
     local ok, err = orient(dir)
     if not ok then return false, err end
@@ -458,6 +495,7 @@ serviceAndResume = function(reason)
     ok, err = serviceDock()
     if not ok then return false, err end
 
+    if recallRequested then return false,"Recall requested" end
     state.status, state.detail = "RESUMING", "Retracing " .. #savedTrail .. " moves"
     for _, dir in ipairs(savedTrail) do
         ok, err = ready()
@@ -477,6 +515,8 @@ end
 local function scan()
     local stack = {{nextDir = 0}}
     while #stack > 0 do
+        local allowed,why=controlGate()
+        if not allowed then return false,why end
         local frame = stack[#stack]
         if frame.nextDir >= 6 then
             stack[#stack] = nil
@@ -661,11 +701,19 @@ local function finishReturn(reason)
     if dockFailure then state.status,state.detail="DOCK_ERROR",dockFailure; return false end
     ok,err=serviceDock()
     if not ok then state.status,state.detail="DOCK_ERROR",err; return false end
-    if reason then state.status,state.detail=failureStatus(reason,"RETURNED"),reason; return false end
+    if reason then
+        if reason=="Recall requested" then
+            state.status,state.detail="RECALLED","Docked; awaiting deployment"
+            saveData(activePath,{active=false})
+        else state.status,state.detail=failureStatus(reason,"RETURNED"),reason end
+        return false
+    end
     return true
 end
 
 local function calibrate()
+    local allowed,why=controlGate()
+    if not allowed then return false,why end
     if turtle.inspect() then return false,"Dock departure must be clear" end
     local start=waitPosition()
     if not same(start,home) then return false,"Not at registered dock" end
@@ -698,7 +746,13 @@ local function autoMine()
     local ok,err=serviceDock()
     if not ok then state.status,state.detail="DOCK_ERROR",err;return end
     ok,err=calibrate()
-    if not ok then state.status,state.detail=failureStatus(err,"RECOVERY"),err;return end
+    if not ok then
+        if err=="Recall requested" and same(position(),home) then
+            state.status,state.detail="RECALLED","Docked; awaiting deployment"
+            saveData(activePath,{active=false})
+        else state.status,state.detail=failureStatus(err,"RECOVERY"),err end
+        return
+    end
 
     local fx,fz=initialForward.x,initialForward.z
     local rx,rz=-fz,fx
@@ -789,6 +843,11 @@ local function autoMine()
         if not finishReturn(not ok and (err or "Lane failed") or nil) then return end
         -- Save progress only after verified return and successful cargo service.
         saveData(autoPath,{key=key,nextLane=lane+1})
+        if recallRequested then
+            state.status,state.detail="RECALLED","Docked; awaiting deployment"
+            saveData(activePath,{active=false})
+            return
+        end
     end
     state.status,state.detail="ZONE_DONE","All lanes complete; expand or assign new mine"
     saveData(activePath,{active=false})
@@ -796,7 +855,8 @@ end
 
 local function launchAuto()
     state.status,state.detail="STARTING","Checking dock and GPS"
-    tracked=waitPosition()
+    tracked=waitPosition(true)
+    if not tracked then state.status,state.detail="RECALLED","Deployment cancelled";return end
     if not registerHome(tracked) then
         state.status,state.detail="DOCK_ERROR","Place turtle between fuel and output chests"
         return
@@ -807,6 +867,8 @@ local function launchAuto()
     end
     state.mine=lengthArg
     while not zone do
+        local allowed,why=controlGate()
+        if not allowed then state.status,state.detail="RECALLED","Deployment cancelled";return end
         state.status,state.detail="WAIT_MINE","Waiting for "..lengthArg
         local ok,result,err=pcall(getZone,lengthArg)
         if not ok then
@@ -821,15 +883,88 @@ local function launchAuto()
         return
     end
     -- Recheck after a long registry wait; never start from a moved dock.
-    tracked=waitPosition()
+    tracked=waitPosition(true)
+    if not tracked then state.status,state.detail="RECALLED","Deployment cancelled";return end
     if not same(tracked,home) then
         state.status,state.detail="RECOVERY","Dock moved during startup"
         return
     end
+    if recallRequested then state.status,state.detail="RECALLED","Deployment cancelled";return end
     autoMine()
 end
 
-print("HIVE v0.4.4 | " .. name)
+local function validJob(job)
+    return type(job)=="table" and type(job.mine)=="string" and #job.mine<=32
+        and job.mine:match("^[%w_-]+$") and type(job.y)=="number"
+        and job.y%1==0 and job.y>=-64 and job.y<=319
+        and type(job.shaft)=="number" and job.shaft%1==0 and job.shaft>=1 and job.shaft<=512
+end
+local function runJob(job)
+    autoMode,dockMode,jobRunning=true,true,true
+    lengthArg,targetY,shaftOffset=job.mine,job.y,job.shaft
+    tracked,initialForward,zone,gpsMismatch,dockFailure=nil,nil,nil,nil,nil
+    heading,trail,fuelGoal,serviceBaseline=0,{},512,0
+    gpsKnown=true
+    state={status="STARTING",detail="Preparing mission",ore=0,blocks=0,progress=0,length=0,
+        docks=0,lane=0,lanes=0,mine=job.mine}
+    local ok,err=pcall(launchAuto)
+    if not ok then state.status,state.detail="RECOVERY",tostring(err) end
+    autoMode,dockMode,jobRunning=false,false,false
+    pauseRequested,recallRequested=false,false
+end
+
+-- Trust-on-first-use pairing with a single HQ. Rednet itself is not
+-- cryptographically authenticated; use only in a trusted world/network.
+local function controlLoop()
+    local saved=readData("/hive/hq.dat")
+    if saved and type(saved.id)=="number" then hqID=saved.id end
+    while true do
+        if not hqID then
+            local found=rednet.lookup(controlProtocol,"HIVE-HQ")
+            if found then
+                hqID=found
+                saveData("/hive/hq.dat",{id=found})
+            end
+        end
+        local sender,msg=rednet.receive(controlProtocol,2)
+        if hqID and sender==hqID and type(msg)=="table" and msg.type=="command" then
+            local action=msg.action
+            local accepted,detail=false,"Unknown command"
+            if action=="DEPLOY" then
+                if jobRunning or pendingJob then detail="Mission already active"
+                elseif not validJob(msg.job) then detail="Invalid mission"
+                else
+                    pauseRequested,recallRequested=false,false
+                    pendingJob=msg.job
+                    jobRunning=true
+                    accepted,detail=true,"Deploy accepted"
+                end
+            elseif action=="RECALL" then
+                if jobRunning then recallRequested,pauseRequested=true,false;accepted,detail=true,"Recall requested"
+                else accepted,detail=true,"Already idle" end
+            elseif action=="PAUSE" then
+                if jobRunning and not recallRequested then pauseRequested=true;accepted,detail=true,"Pause requested"
+                else detail="No active mission" end
+            elseif action=="RESUME" then
+                if jobRunning and not recallRequested then pauseRequested=false;accepted,detail=true,"Resume accepted"
+                else detail="No paused mission" end
+            end
+            rednet.send(sender,{type="ack",request=msg.request,accepted=accepted,detail=detail},controlProtocol)
+        end
+    end
+end
+
+local function jobLoop()
+    while true do
+        if pendingJob then
+            local job=pendingJob
+            pendingJob=nil
+            runJob(job)
+        else sleep(0.25) end
+    end
+end
+
+print("HIVE v0.5.0 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")
@@ -857,14 +992,20 @@ if mode == nil then
             end
         end
     end
-    telemetry()
+    if parallel and fs and textutils and rednet.lookup then
+        parallel.waitForAll(telemetry,controlLoop,jobLoop)
+    else telemetry() end
 elseif autoMode then
     assert(lengthArg and lengthArg:match("^[%w_-]+$") and #lengthArg<=32,
         "Usage: /hive/drone.lua auto MINE Y")
     assert(targetY and targetY%1==0 and targetY>=-64 and targetY<=319,"Specify integer mining Y")
     assert((not shaftArg or tonumber(shaftArg)) and shaftOffset%1==0 and shaftOffset>=1 and shaftOffset<=512,
         "Shaft offset must be an integer from 1 to 512")
-    parallel.waitForAll(telemetry,launchAuto)
+    jobRunning=true
+    parallel.waitForAll(telemetry,function()
+        launchAuto();jobRunning=false;autoMode=false;dockMode=false
+        pauseRequested,recallRequested=false,false
+    end,controlLoop,jobLoop)
 elseif mode == "mine" or mode == "dock" then
     if not length or length % 1 ~= 0 or length < 1 or length > 64 then
         error("Length must be an integer from 1 to 64.", 0)

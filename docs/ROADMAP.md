@@ -6,7 +6,8 @@
 | 0.2 | Bounded movement, relative heading, ore recognition, strip + vein mining, breadcrumb return | Verified in creative world |
 | 0.3 | Docking, unloading, refuelling, return fuel reserve, resume same mission | Verified in creative world |
 | 0.4 | Dedicated mine registries, GPS mining bounds, continuous lanes, saved dock and checkpoints | Implemented; Minecraft testing pending; mid-lane restart requires manual recovery |
-| 0.5 | Fleet assignments, collision avoidance, remote recall, persistent mid-lane recovery | Planned |
+| 0.5 | Touchscreen fleet assignments, deployment, pause/resume and recall | Implemented; Minecraft testing pending |
+| Later | Collision avoidance, authenticated commands, automatic zone expansion, persistent mid-lane recovery | Planned |
 | 1.0 | Reliable autonomous mining operations | Planned |
 
 ## Design goals
@@ -92,3 +93,11 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 
 - Map explicit movement failures caused by unloaded chunks to OUT_OF_BOUNDS, with attempted chunk coordinates when known.
 - Return to dock using the existing path when possible; preserve status after unloading. If the return route is unavailable, stop for recovery. No force-loading or preflight chunk-map API is assumed.
+
+### v0.5.0 – Fleet control
+
+- Automatic discovery and persistent HQ pairing by computer ID (trusted network only).
+- Touchscreen list, per-drone mine/Y/shaft assignment, deploy, pause, resume, recall and recall all.
+- Cooperative command checks preserve fuel, GPS, obstacle and breadcrumb safety. No hard termination underground.
+- Mine registries respond to discovery requests. Completed-lane checkpoints remain valid across remote deployments.
+- Automatic zone expansion, collision avoidance and full mid-motion restart recovery remain future work.
