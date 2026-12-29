@@ -4,9 +4,9 @@
 | --- | --- | --- |
 | 0.1 | GPS, wireless telemetry, fleet monitor, installer | Telemetry and GPS verified in creative world |
 | 0.2 | Bounded movement, relative heading, ore recognition, strip + vein mining, breadcrumb return | Verified in creative world |
-| 0.3 | Docking, unloading, refuelling, return fuel reserve, resume same mission | Implemented; Minecraft testing pending |
-| 0.4 | Persistent missions, bounded mining areas, restart recovery | Planned |
-| 0.5 | Fleet assignments, collision avoidance, remote commands | Planned |
+| 0.3 | Docking, unloading, refuelling, return fuel reserve, resume same mission | Verified in creative world |
+| 0.4 | Dedicated mine registries, GPS mining bounds, continuous lanes, saved dock and checkpoints | Implemented; Minecraft testing pending; mid-lane restart requires manual recovery |
+| 0.5 | Fleet assignments, collision avoidance, remote recall, persistent mid-lane recovery | Planned |
 | 1.0 | Reliable autonomous mining operations | Planned |
 
 ## Design goals
@@ -52,3 +52,17 @@
 - [ ] Confirm the drone stays docked after mission completion and starts idle after reboot.
 
 Do not deploy unattended in survival yet. Liquids and falling blocks can still obstruct routes. Persistent movement history, restart recovery, continuous scheduling, and remote recall are not implemented.
+
+## v0.4 in-game acceptance test
+
+- [ ] Register a mine cuboid entirely away from any base/buildings.
+- [ ] Register a dock automatically and verify the GPS coordinates.
+- [ ] Build a clear corridor to the near face of the zone and launch auto mode.
+- [ ] Verify successive lanes, ore collection, docking, and ZONE_DONE.
+- [ ] Put natural stone in the transit corridor; verify it is not dug.
+- [ ] Place exposed ore just outside the cuboid; verify it remains untouched.
+- [ ] Stop GPS hosts while mining; verify further automated digs stop.
+- [ ] Reboot at the dock and rerun the same auto command; verify completed lanes are skipped.
+- [ ] Test an interrupted mission in creative only; manually recover to the dock and rerun.
+
+Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded chunks, or safe construction. Mid-lane restart recovery, remote recall, automatic expansion beyond configured bounds and collision-free fleet scheduling remain planned.

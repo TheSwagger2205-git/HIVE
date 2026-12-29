@@ -1,12 +1,12 @@
--- HIVE v0.3.0 installer
+-- HIVE v0.4.0 installer
 local args = {...}
 local role = args[1]
 local base = "https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/"
-local programs = { gps = "gps", controller = "controller", drone = "drone" }
+local programs = { gps = "gps", controller = "controller", drone = "drone", mine = "mine" }
 
 if not programs[role] then
     print("Usage: wget run <installer URL> <role>")
-    print("Roles: controller | drone | gps X Y Z")
+    print("Roles: controller | drone | gps X Y Z | mine NAME X1 Y1 Z1 X2 Y2 Z2")
     return
 end
 
@@ -17,6 +17,17 @@ if role == "gps" then
         if not n or n ~= math.floor(n) or math.abs(n) == math.huge then
             error("GPS requires actual integer block coordinates: gps X Y Z", 0)
         end
+        launchArgs[#launchArgs + 1] = tostring(n)
+    end
+elseif role == "mine" then
+    local name = args[2]
+    assert(name and #name <= 32 and name:match("^[%w_-]+$"),
+        "Mine requires a unique name, e.g. MINE-01.")
+    launchArgs[1] = name
+    for j = 3, 8 do
+        local n = tonumber(args[j])
+        assert(n and n == math.floor(n) and math.abs(n) < math.huge,
+            "Mine requires six integer coordinates: NAME X1 Y1 Z1 X2 Y2 Z2")
         launchArgs[#launchArgs + 1] = tostring(n)
     end
 elseif role == "drone" and not turtle then

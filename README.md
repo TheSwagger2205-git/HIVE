@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.3.0 — autonomous docking
+## Current version: v0.4.0 — dedicated mines and continuous mining
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -14,7 +14,9 @@ HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed i
 - Explicit bounded strip-mining missions, optional descent to a target Y, and face-connected ore scanning
 - Breadcrumb return, fuel reserve, and early inventory stop
 - Optional docking mode with cargo unloading, refuelling, and resuming an interrupted mining trip
-- No movement on boot; persistent restart recovery and infinite missions are still planned
+- Dedicated GPS mine registries, dig-free transit corridors, and cuboid-restricted automatic mining
+- Automatic dock GPS registration and saved completed-lane checkpoints
+- No movement on boot; interrupted mid-lane movement is not automatically recovered
 
 ## Quick start
 
@@ -120,6 +122,53 @@ If a chest is missing/full, the fuel chest is empty, the fuel is invalid, or the
 
 This is not a continuous mining scheduler. A new mission must be launched explicitly when the current one is done. Manual `mine` mode still works. Do not interrupt an active mission except in an emergency; return/resume paths are still in memory only. Full restart recovery is a later milestone.
 
+## Continuous mining with protected bases (v0.4)
+
+**Use `auto` mode for production-style mining.** The legacy `mine` and `dock` commands are still available for manual testing and do not enforce a mine boundary.
+
+Each mine has a stationary computer with an Ender Modem. The computer advertises a named, inclusive rectangular GPS cuboid. It does not need to be physically inside the mine. Install it using two opposite corners:
+
+```sh
+wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.lua mine MINE-01 96 55 110 104 65 124
+```
+
+These are EXAMPLE coordinates, not your actual world. Set X/Y/Z corners to the exact area authorized for excavation; don't include any base or structures. Mine sides are capped at 256 horizontal blocks per axis per registry; Y can be -64 through 319. Host configurations are snapshots at mission launch. Reinstall the registry with new bounds and restart the drone mission from its dock to expand a mine; changed bounds begin a fresh lane plan, so previously cleared tunnels may be revisited.
+
+### Safe transit example
+
+For the example above, a dock at **100,70,100 facing south (+Z)** is aligned with the zone. Keep these passage blocks empty before deployment:
+
+- Departure: 100,70,101.
+- Vertical shaft: X=100, Z=101, from Y=70 down to Y=60.
+- Horizontal corridor at Y=60: X=100, Z=102 through 109.
+- First authorized mining block: 100,60,110.
+
+The drone moves through existing corridors only; it refuses to dig transit blocks. It enters the near side of the zone, excavates a header inside the zone and creates longitudinal tunnels every three blocks, including the last edge lane if necessary. It checks GPS and the prospective block's coordinates before every dig and mining move. Vein scanning also respects the full X/Y/Z boundary.
+
+The zone must be directly ahead of the dock relative to its registered facing, spanning the dock's perpendicular coordinate. Mining begins at least two blocks ahead, with up to 512 blocks of forward transit and 160 blocks of vertical transit. The example uses a downward shaft; an upward clear shaft is also supported. No digging occurs in the access corridor.
+
+### Plug-and-play drone
+
+Install the drone while it is sitting between its output chest and fuel chest. If it has no computer label, it assigns its own ID-based HIVE label. It saves the dock's GPS coordinates to `/hive/home.dat` without moving. On first auto launch it calibrates its heading with a single clear forward-and-back step, then saves that heading. Future auto missions must launch at the same dock facing the same direction. If no dock was found during installation, it registers when an auto mission starts at a complete dock.
+
+On the turtle, stop idle telemetry with Ctrl+T, then run:
+
+```sh
+/hive/drone.lua auto MINE-01 60
+```
+
+The drone repeatedly excavates one lane, returns, unloads and refuels, saves a completed-lane checkpoint, and launches the next lane. It also services itself mid-lane as needed. When there are no more lanes it stays docked and reports ZONE_DONE. It does not start a new lane after a mission failure. Assign one drone per mine and Y level for now; automatic area reservations between drones are not implemented. Choose separated Y bands if several levels use overlapping cuboids, because vein excursions can span several blocks.
+
+### Restart behaviour and safeguards
+
+- Completed lanes are saved in `/hive/auto-progress.dat`. At rest, reboot starts telemetry only. Explicitly rerun the same auto command to continue from the next completed checkpoint.
+- If interrupted during travel or mining, the active marker indicates recovery is needed. Locate and move the turtle back to its registered dock, face the original direction, then rerun the same auto command. The incomplete lane is retried rather than guessing the remaining movement history.
+- GPS loss prevents further digging, and a mismatch between GPS and the tracked position stops movement for manual recovery. GPS is verified before digging, while clear transit telemetry reports movement-tracked coordinates.
+- Keep the dock, transit shaft, mine zone, GPS hosts and mine registry chunk-loaded. HIVE cannot force-load chunks itself. For creative tests, use vanilla `/forceload` over the needed X/Z regions. Closed single-player worlds cannot continue mining.
+- The mine registry is a trusted-world service, not authenticated. Do not rely on it to protect a base on an adversarial multiplayer server. Keep players and contraptions from moving turtles during a mission; GPS does not measure orientation.
+- Do not use manual mining modes near your base; they intentionally retain the original behavior.
+- To relocate a drone, only while safely stopped at a dock, explicitly clear its home, progress, and active data files **and their .bak copies**, then reinstall or restart at its new dock. This intentionally discards mission history.
+
 ## Updating and stopping
 
 The installer downloads from the public main branch, writes the selected role under `/hive/`, and manages its own `/startup/hive.lua` launcher. It does not replace unrelated startup files. Re-run the same installer command to update that role.
@@ -145,10 +194,11 @@ Telemetry is unauthenticated and is intended for a trusted test world. It accept
 
 - `install.lua` — role installer
 - `gps/startup.lua` — GPS host
+- `mine/startup.lua` — dedicated mining-zone registry
 - `controller/startup.lua` — fleet dashboard
 - `drone/startup.lua` — telemetry reporter
 - [Development roadmap and test checklist](docs/ROADMAP.md)
-- `tests/smoke.lua` — mocked GPS, telemetry, offline-state, installer, mining, ore recognition, return, docking, chest failure, and resume tests
+- `tests/smoke.lua` — mocked GPS, telemetry, offline-state, installer, mining, ore recognition, return, docking, chest failure, resume, GPS bounds, and lane checkpoint tests
 
 Run `lua tests/smoke.lua` locally with Lua 5.2+ (or `texlua tests/smoke.lua`). These are not a substitute for in-game testing.
 

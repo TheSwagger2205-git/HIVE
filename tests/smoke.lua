@@ -338,4 +338,128 @@ dock,moves,unloaded = dockTest({blockReplay=true})
 assert(dock.status=="RETURNED" and dock.detail:find("Resume") and unloaded==15)
 dock,moves,unloaded = dockTest({length=1,target=76})
 assert(dock.status=="COMPLETE" and moves==6 and unloaded==2)
-print("HIVE smoke, mining, and docking tests passed")
+-- Automatic mine tests: GPS-bounded digs, dig-free transit, lane persistence.
+local function autoTest(options)
+    options=options or {}
+    local x,y,z,heading=0,77,0,0
+    local fuel,supply,selected=0,64,1
+    local cargo,world={},{}
+    local disk,serialized=options.disk or {}, options.serialized or {}
+    local sequence=#serialized
+    local packet,unloaded,dug,moves=nil,0,0,0
+    local zone={name="MINE-01",minX=-3,maxX=3,minY=76,maxY=78,minZ=3,maxZ=6}
+    local function key(a,b,c)return a..","..b..","..c end
+    world["0,78,0"]={name="minecraft:chest"}
+    world["0,76,0"]={name="minecraft:chest"}
+    for a=-3,3 do
+        for c=3,6 do world[key(a,77,c)]={name="minecraft:stone"} end
+    end
+    world["3,77,4"]={name="minecraft:diamond_ore"}
+    world["4,77,4"]={name="minecraft:diamond_ore"} -- just outside zone
+    world["0,77,7"]={name="minecraft:stone"} -- far boundary
+    if options.blocked then world["0,77,2"]={name="minecraft:stone"} end
+    local function atDock()return x==0 and y==77 and z==0 end
+    local function nextPos(dir)
+        if dir==4 then return x,y+1,z end
+        if dir==5 then return x,y-1,z end
+        local dirs={{0,1},{-1,0},{0,-1},{1,0}}
+        return x+dirs[heading+1][1],y,z+dirs[heading+1][2]
+    end
+    local function inspect(dir)
+        local a,b,c=nextPos(dir);local block=world[key(a,b,c)]
+        return block~=nil,block
+    end
+    local function dig(dir)
+        local a,b,c=nextPos(dir)
+        assert(a>=zone.minX and a<=zone.maxX and b>=zone.minY and b<=zone.maxY
+            and c>=zone.minZ and c<=zone.maxZ,"Dug outside authorized zone")
+        local k=key(a,b,c)
+        if not world[k] then return false,"No block" end
+        for slot=1,16 do
+            if not cargo[slot] then cargo[slot]=world[k].name;world[k]=nil;dug=dug+1;return true end
+        end
+        return false,"Full"
+    end
+    local function move(dir)
+        if fuel<=0 or inspect(dir) then return false,"Blocked or no fuel" end
+        x,y,z=nextPos(dir);fuel=fuel-1;moves=moves+1;return true
+    end
+    local function back()
+        heading=(heading+2)%4
+        local ok,err=move(0)
+        heading=(heading+2)%4
+        return ok,err
+    end
+    local mockTurtle={
+        inspect=function()return inspect(0)end,inspectUp=function()return inspect(4)end,inspectDown=function()return inspect(5)end,
+        dig=function()return dig(0)end,digUp=function()return dig(4)end,digDown=function()return dig(5)end,
+        forward=function()return move(0)end,back=back,up=function()return move(4)end,down=function()return move(5)end,
+        turnLeft=function()heading=(heading+3)%4;return true end,turnRight=function()heading=(heading+1)%4;return true end,
+        getItemCount=function(slot)return cargo[slot or selected] and 1 or 0 end,
+        select=function(slot)selected=slot;return true end,
+        getFuelLevel=function()return fuel end,getFuelLimit=function()return 100000 end,
+        dropUp=function()assert(atDock());if cargo[selected] then unloaded=unloaded+1;cargo[selected]=nil end;return true end,
+        suckDown=function()assert(atDock());if supply<=0 then return false end;cargo[selected]="minecraft:coal";supply=supply-1;return true end,
+        refuel=function(n)if cargo[selected]~="minecraft:coal" then return false end;if n==0 then return true end;cargo[selected]=nil;fuel=fuel+80;return true end,
+        dropDown=function()assert(atDock());cargo[selected]=nil;supply=supply+1;return true end
+    }
+    local function clone(v)
+        if type(v)~="table" then return v end
+        local r={};for k,item in pairs(v)do r[k]=clone(item)end;return r
+    end
+    local env={
+        turtle=mockTurtle,peripheral=peripheralMock,
+        gps={locate=function()if options.loseGPS and z>=3 then return nil end;return x,y,z end},
+        os={getComputerLabel=function()return "HIVE-AUTO"end,clock=function()return 0 end},
+        rednet={
+            open=function()end,lookup=function(protocol,name)assert(name=="MINE-01");return 9 end,
+            send=function()end,receive=function()return 9,{type="zone",zone=zone}end,
+            broadcast=function(data)packet=data end
+        },
+        fs={
+            exists=function(p)return disk[p]~=nil end,
+            open=function(p,mode)
+                if mode=="w" then return {write=function(s)disk[p]=s end,close=function()end} end
+                return {readAll=function()return disk[p]end,close=function()end}
+            end,
+            delete=function(p)disk[p]=nil end,
+            move=function(a,b)assert(disk[a] and not disk[b]);disk[b]=disk[a];disk[a]=nil end
+        },
+        textutils={
+            serialize=function(v)sequence=sequence+1;serialized[sequence]=clone(v);return tostring(sequence)end,
+            unserialize=function(s)return clone(serialized[tonumber(s)])end
+        },
+        term={setCursorPos=function()end,clearLine=function()end,getSize=function()return 39,13 end,write=function()end},
+        print=function()end,
+        parallel={waitForAll=function(telemetry,mine)mine();telemetry()end},
+        sleep=function()error(sentinel)end
+    }
+    ok,err=run("drone/startup.lua",env,"auto","MINE-01","77")
+    assert(not ok and err==sentinel,tostring(err))
+    assert(atDock() and heading==0,"Auto did not return to home")
+    assert(world["4,77,4"] and world["0,77,7"],"Boundary blocks removed")
+    return packet,dug,moves,disk,serialized,unloaded
+end
+local auto,dug,moves,disk,serialized,unloaded=autoTest()
+assert(auto.status=="ZONE_DONE" and auto.lanes==3 and auto.lane==3 and auto.ore==1)
+assert(dug>0 and unloaded==dug)
+auto,dug,moves=autoTest({disk=disk,serialized=serialized})
+assert(auto.status=="ZONE_DONE" and dug==0,"Finished lanes repeated")
+auto,dug,moves,disk,serialized=autoTest({blocked=true})
+assert(auto.status=="RETURNED" and dug==0 and auto.detail:find("blocked"))
+auto,dug=autoTest({disk=disk,serialized=serialized})
+assert(auto.status=="ZONE_DONE" and dug>0)
+auto,dug=autoTest({loseGPS=true})
+assert(auto.status=="RETURNED" and dug==1 and auto.detail:find("GPS"),"GPS loss did not stop digging")
+-- Validate mine registry response and normalized corners.
+local sent
+ok,err=run("mine/startup.lua",{
+    peripheral=peripheralMock,gps={locate=function()return 0,77,0 end},
+    os={setComputerLabel=function()end},print=function()end,
+    rednet={open=function()end,host=function(protocol,name)assert(name=="MINE-01")end,
+        receive=function()if sent then error(sentinel) end;return 7,{type="zone_request",name="MINE-01"}end,
+        send=function(id,msg)assert(id==7);sent=msg end}
+},"MINE-01","3","78","6","-3","76","3")
+assert(not ok and err==sentinel,tostring(err))
+assert(sent.zone.minX==-3 and sent.zone.maxZ==6)
+print("HIVE smoke, mining, docking and GPS-zone tests passed")

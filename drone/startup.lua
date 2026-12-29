@@ -1,4 +1,4 @@
--- HIVE v0.3.0: bounded strip mining + face-connected vein following.
+-- HIVE v0.4.0: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -13,10 +13,15 @@ end
 
 local mode, lengthArg, depthArg = ...
 local length, targetY = tonumber(lengthArg), tonumber(depthArg)
-local dockMode = mode == "dock"
+local autoMode = mode == "auto"
+local dockMode = mode == "dock" or autoMode
+local tracked, initialForward, zone, home, gpsMismatch
+local gpsKnown = true
+local autoPath = "/hive/auto-progress.dat"
+local homePath = "/hive/home.dat"
 local protocol = "HIVE.telemetry.v1"
 local state = {status = "IDLE", detail = "Awaiting mission", ore = 0, blocks = 0,
-    progress = 0, length = 0, docks = 0}
+    progress = 0, length = 0, docks = 0, lane = 0, lanes = 0, mine = nil}
 local function round(n) return math.floor(n + 0.5) end
 local function slots()
     local occupied = 0
@@ -28,8 +33,13 @@ end
 
 local function telemetry()
     while true do
-        local x, y, z = gps.locate(2)
-        if x then x, y, z = round(x), round(y), round(z) end
+        local x, y, z
+        if autoMode then
+            if tracked and not gpsMismatch and gpsKnown then x,y,z = tracked.x,tracked.y,tracked.z end
+        else
+            x,y,z = gps.locate(2)
+            if x then x,y,z = round(x),round(y),round(z) end
+        end
         local fuel, occupied = turtle.getFuelLevel(), slots()
         rednet.broadcast({
             version = 1, name = os.getComputerLabel() or name,
@@ -37,7 +47,8 @@ local function telemetry()
             gps = x ~= nil, x = x, y = y, z = z,
             fuel = fuel, fuelLimit = turtle.getFuelLimit(), occupied = occupied,
             ore = state.ore, blocks = state.blocks,
-            progress = state.progress, length = state.length, docks = state.docks
+            progress = state.progress, length = state.length, docks = state.docks,
+            mine = state.mine, lane = state.lane, lanes = state.lanes
         }, protocol)
         local pos = x and string.format("%d, %d, %d", x, y, z) or "GPS unavailable"
         term.setCursorPos(1, 4)
@@ -47,7 +58,7 @@ local function telemetry()
             "Fuel: " .. tostring(fuel) .. " | Slots: " .. occupied .. "/16",
             "Status: " .. state.status,
             "Ore: " .. state.ore .. " | Tunnel: " .. state.progress .. "/" .. state.length,
-            "Dock services: " .. state.docks,
+            "Docks: " .. state.docks .. " | Lane: " .. state.lane .. "/" .. state.lanes,
             state.detail
         }
         for i, line in ipairs(lines) do
@@ -109,9 +120,56 @@ end
 local heading = 0
 local trail = {}
 local margin, maxBranchDepth, maxVein = 12, 6, 24
-local fuelGoal, maxServices = 512, 128
+local fuelGoal, maxServices, serviceBaseline = 512, 128, 0
 local serviceAndResume
 local dockFailure
+local function position()
+    local x,y,z = gps.locate(4)
+    gpsKnown = x ~= nil and y ~= nil and z ~= nil
+    if not gpsKnown then return nil end
+    return {x=round(x), y=round(y), z=round(z)}
+end
+local function same(a,b)
+    return a and b and a.x==b.x and a.y==b.y and a.z==b.z
+end
+local function offsets(dir)
+    if dir == 4 then return 0,1,0 end
+    if dir == 5 then return 0,-1,0 end
+    local fx,fz=initialForward.x,initialForward.z
+    if dir==0 then return fx,0,fz end
+    if dir==1 then return -fz,0,fx end
+    if dir==2 then return -fx,0,-fz end
+    return fz,0,-fx
+end
+local function predicted(dir)
+    local dx,dy,dz=offsets(dir)
+    return {x=tracked.x+dx,y=tracked.y+dy,z=tracked.z+dz}
+end
+local function noteMove(dir)
+    if autoMode and initialForward then tracked=predicted(dir) end
+end
+local function inZone(p)
+    return p and zone and p.x>=zone.minX and p.x<=zone.maxX
+        and p.y>=zone.minY and p.y<=zone.maxY and p.z>=zone.minZ and p.z<=zone.maxZ
+end
+local function verifyPosition()
+    if not autoMode then return true end
+    local actual=position()
+    if not actual then return false,"GPS unavailable: no digging" end
+    if not same(actual,tracked) then
+        gpsMismatch=true
+        return false,"GPS mismatch: manual recovery"
+    end
+    return true
+end
+local function safeDig(dir)
+    if not autoMode then return true end
+    local ok,err=verifyPosition()
+    if not ok then return false,err end
+    if not inZone(predicted(dir)) then return false,"Mining boundary reached" end
+    return true
+end
+
 local function face(dir)
     while heading ~= dir do
         if (dir - heading) % 4 == 3 then
@@ -154,6 +212,7 @@ local function reserve()
 end
 
 local function step(dir, oreOnly)
+    if autoMode and not inZone(predicted(dir)) then return false, "Mining boundary reached" end
     local enough, reason = reserve()
     if not enough then return false, reason end
     local ok, err = orient(dir)
@@ -175,6 +234,8 @@ local function step(dir, oreOnly)
         if not canDig(block, oreOnly) then
             return false, "Protected: " .. tostring(block.name)
         end
+        ok, err = safeDig(dir)
+        if not ok then return false, err end
         ok, err = dig()
         if not ok then return false, err or "Dig failed" end
         state.blocks = state.blocks + 1
@@ -182,13 +243,17 @@ local function step(dir, oreOnly)
         present, block = inspect()
     end
     if present then return false, "Repeated falling/blocked block" end
+    ok, err = safeDig(dir)
+    if not ok then return false, err end
     ok, err = move()
     if not ok then return false, err or "Move failed" end
+    noteMove(dir)
     trail[#trail + 1] = dir
     return true
 end
 
 local function reverseOne()
+    if gpsMismatch then return false, "GPS mismatch: manual recovery" end
     local dir = trail[#trail]
     if dir == nil then return true end
     local back = dir == 4 and 5 or dir == 5 and 4 or (dir + 2) % 4
@@ -198,6 +263,7 @@ local function reverseOne()
     if inspect() then return false, "Return route obstructed" end
     ok, err = move()
     if not ok then return false, err or "Return move failed" end
+    noteMove(back)
     trail[#trail] = nil
     return true
 end
@@ -220,9 +286,16 @@ end
 
 local function serviceDock()
     if #trail ~= 0 then return false, "Not at launch dock" end
+    if autoMode then
+        local actual = position()
+        if not same(actual, home) then
+            dockFailure = "Cannot verify registered dock GPS"
+            return false, dockFailure
+        end
+    end
     local ok, err = checkDock()
     if not ok then dockFailure = err; return false, err end
-    if state.docks >= maxServices then
+    if state.docks - serviceBaseline >= maxServices then
         dockFailure = "Dock service limit reached"
         return false, dockFailure
     end
@@ -299,12 +372,14 @@ end
 
 -- Travel along an existing path without digging. Record only successful moves.
 local function clearMove(dir)
+    if gpsMismatch then return false, "GPS mismatch: manual recovery" end
     local ok, err = orient(dir)
     if not ok then return false, err end
     local inspect, _, move = methods(dir)
     if inspect() then return false, "Clear route blocked" end
     ok, err = move()
     if not ok then return false, err or "Clear move failed" end
+    noteMove(dir)
     trail[#trail + 1] = dir
     return true
 end
@@ -344,7 +419,7 @@ local function scan(depth, budget)
         if not ok then return false, err end
         local inspect = methods(dir)
         local present, block = inspect()
-        if present and isOre(block) and not hazard(block) then
+        if present and isOre(block) and not hazard(block) and (not autoMode or inZone(predicted(dir))) then
             ok, err = step(dir, true)
             if not ok then return false, err end
             budget.remaining = budget.remaining - 1
@@ -437,12 +512,245 @@ local function mine(startY)
     state.detail = reason or (dockMode and "Docked; cargo unloaded" or "Back at launch position")
 end
 
-print("HIVE v0.3.0 | " .. name)
+-- Persistent home and lane checkpoints. Interrupted motion never resumes blindly.
+local function readData(path)
+    local source = fs.exists(path) and path or (fs.exists(path..".bak") and path..".bak")
+    if not source then return nil end
+    local f=assert(fs.open(source,"r"))
+    local body=f.readAll(); f.close()
+    local data=textutils.unserialize(body)
+    assert(type(data)=="table","Corrupt HIVE state: "..source)
+    return data
+end
+local function saveData(path,data)
+    local tmp,bak=path..".tmp",path..".bak"
+    local f=assert(fs.open(tmp,"w"))
+    f.write(textutils.serialize(data)); f.close()
+    if fs.exists(path) then
+        if fs.exists(bak) then fs.delete(bak) end
+        fs.move(path,bak)
+    end
+    fs.move(tmp,path)
+end
+local activePath="/hive/auto-active.dat"
+local function validPoint(p)
+    return type(p)=="table" and type(p.x)=="number" and type(p.y)=="number" and type(p.z)=="number"
+end
+local function registerHome()
+    home=readData(homePath)
+    if home then
+        assert(validPoint(home),"Invalid saved dock")
+        return home
+    end
+    if not checkDock() then return nil end
+    local p=position()
+    if p then saveData(homePath,p); home=p end
+    return home
+end
+
+local function getZone(mineName)
+    local protocol="HIVE.mine.v1"
+    local id=rednet.lookup(protocol,mineName)
+    assert(id,"Mine registry offline: "..mineName)
+    rednet.send(id,{type="zone_request",name=mineName},protocol)
+    local deadline=os.clock()+5
+    while os.clock()<deadline do
+        local sender,msg=rednet.receive(protocol,math.max(0,deadline-os.clock()))
+        if not sender then break end
+        if sender==id and type(msg)=="table" and msg.type=="zone" and type(msg.zone)=="table"
+            and msg.zone.name==mineName then
+            local q=msg.zone
+            for _,k in ipairs({"minX","maxX","minY","maxY","minZ","maxZ"}) do
+                local n=q[k]
+                assert(type(n)=="number" and n==math.floor(n) and math.abs(n)<math.huge,
+                    "Invalid mine bounds")
+            end
+            assert(q.minX<=q.maxX and q.minY<=q.maxY and q.minZ<=q.maxZ
+                and q.maxX-q.minX<256 and q.maxZ-q.minZ<256
+                and q.minY>=-64 and q.maxY<=319,"Invalid mine extent")
+            return q
+        end
+    end
+    error("Mine registry didn't respond",0)
+end
+
+local function finishReturn(reason)
+    state.status,state.detail="RETURNING",reason or "Lane complete"
+    while #trail>0 do
+        local ok,err=reverseOne()
+        if not ok then state.status,state.detail="BLOCKED",err; return false end
+    end
+    local ok,err=face(0)
+    if not ok then state.status,state.detail="BLOCKED",err; return false end
+    if not same(position(),home) then
+        state.status,state.detail="RECOVERY","Home GPS verification failed"
+        return false
+    end
+    if dockFailure then state.status,state.detail="DOCK_ERROR",dockFailure; return false end
+    ok,err=serviceDock()
+    if not ok then state.status,state.detail="DOCK_ERROR",err; return false end
+    if reason then state.status,state.detail="RETURNED",reason; return false end
+    return true
+end
+
+local function calibrate()
+    if turtle.inspect() then return false,"Dock departure must be clear" end
+    local start=position()
+    if not same(start,home) then return false,"Not at registered dock" end
+    local ok,err=turtle.forward()
+    if not ok then return false,err or "Calibration forward failed" end
+    local ahead=position()
+    ok,err=turtle.back()
+    if not ok then
+        tracked=ahead
+        return false,err or "Calibration return failed"
+    end
+    tracked=position()
+    if not same(tracked,home) then return false,"Calibration did not return home" end
+    if not ahead or ahead.y~=home.y or math.abs(ahead.x-home.x)+math.abs(ahead.z-home.z)~=1 then
+        return false,"GPS heading calibration failed"
+    end
+    local fx,fz=ahead.x-home.x,ahead.z-home.z
+    if home.fx and (home.fx~=fx or home.fz~=fz) then
+        return false,"Dock heading changed; face original direction"
+    end
+    initialForward={x=fx,z=fz}
+    if not home.fx then home.fx,home.fz=fx,fz;saveData(homePath,home) end
+    return true
+end
+
+local function autoMine()
+    state.mine=zone.name
+    -- Marker must be committed before any calibration movement or mission movement.
+    saveData(activePath,{active=true,mine=zone.name,y=targetY})
+    local ok,err=serviceDock()
+    if not ok then state.status,state.detail="DOCK_ERROR",err;return end
+    ok,err=calibrate()
+    if not ok then state.status,state.detail="RECOVERY",err;return end
+
+    local fx,fz=initialForward.x,initialForward.z
+    local rx,rz=-fz,fx
+    local hu,hv=home.x*fx+home.z*fz,home.x*rx+home.z*rz
+    local uMin,uMax,vMin,vMax=math.huge,-math.huge,math.huge,-math.huge
+    for _,x in ipairs({zone.minX,zone.maxX}) do
+        for _,z in ipairs({zone.minZ,zone.maxZ}) do
+            local u,v=x*fx+z*fz,x*rx+z*rz
+            uMin,uMax=math.min(uMin,u),math.max(uMax,u)
+            vMin,vMax=math.min(vMin,v),math.max(vMax,v)
+        end
+    end
+    if uMin<hu+2 or hv<vMin or hv>vMax or uMin-hu>512 or math.abs(home.y-targetY)>160 then
+        state.status,state.detail="ZONE_ERROR","Mine must be ahead and aligned; clear shaft required"
+        return
+    end
+    local lanes={}
+    for v=vMin,vMax,3 do lanes[#lanes+1]=v end
+    if lanes[#lanes]~=vMax then lanes[#lanes+1]=vMax end
+    state.lanes=#lanes
+    state.length=uMax-uMin+1
+    local required=2*(uMax-hu+math.abs(home.y-targetY)+(vMax-vMin)+maxBranchDepth)+margin+2
+    local limit=turtle.getFuelLimit()
+    if limit~="unlimited" and limit<required then
+        state.status,state.detail="ZONE_ERROR","Mine exceeds return fuel capacity";return
+    end
+    fuelGoal=math.max(512,required)
+    if limit~="unlimited" then fuelGoal=math.min(fuelGoal,limit) end
+    if turtle.getFuelLevel()~="unlimited" and turtle.getFuelLevel()<fuelGoal then
+        ok,err=serviceDock()
+        if not ok then state.status,state.detail="DOCK_ERROR",err;return end
+    end
+    local key=table.concat({zone.name,targetY,zone.minX,zone.minY,zone.minZ,zone.maxX,zone.maxY,zone.maxZ,home.x,home.y,home.z,fx,fz},":")
+    local saved=readData(autoPath)
+    local nextLane=1
+    if saved and saved.key==key then
+        assert(type(saved.nextLane)=="number" and saved.nextLane%1==0 and saved.nextLane>=1
+            and saved.nextLane<=#lanes+1,"Invalid lane checkpoint")
+        nextLane=saved.nextLane
+    end
+
+    local function transit(dir)
+        local readyNow,why=ready()
+        if not readyNow then return false,why end
+        return clearMove(dir)
+    end
+    local function doLane(v)
+        state.status,state.detail="DEPLOYING","Clear corridor to mine"
+        local yes,why=transit(0)
+        if not yes then return false,why end
+        local vertical=targetY<home.y and 5 or 4
+        for _=1,math.abs(targetY-home.y) do
+            yes,why=transit(vertical)
+            if not yes then return false,why end
+        end
+        for _=1,uMin-hu-2 do
+            yes,why=transit(0)
+            if not yes then return false,why end
+        end
+        -- Only this next block is inside the authorized mining cuboid.
+        state.status,state.detail="MINING","Excavating authorized lane"
+        yes,why=step(0,false)
+        if not yes then return false,why end
+        local lateral=v>=hv and 1 or 3
+        for _=1,math.abs(v-hv) do
+            yes,why=step(lateral,false)
+            if not yes then return false,why end
+        end
+        state.progress=1
+        yes,why=scan(0,{remaining=maxVein})
+        if not yes then return false,why end
+        for n=2,state.length do
+            yes,why=step(0,false)
+            if not yes then return false,why end
+            state.progress=n
+            yes,why=scan(0,{remaining=maxVein})
+            if not yes then return false,why end
+        end
+        return true
+    end
+    for lane=nextLane,#lanes do
+        state.lane,state.progress=lane,0
+        serviceBaseline=state.docks
+        ok,err=doLane(lanes[lane])
+        if not finishReturn(not ok and (err or "Lane failed") or nil) then return end
+        -- Save progress only after verified return and successful cargo service.
+        saveData(autoPath,{key=key,nextLane=lane+1})
+    end
+    state.status,state.detail="ZONE_DONE","All lanes complete; expand or assign new mine"
+    saveData(activePath,{active=false})
+end
+
+print("HIVE v0.4.0 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")
     print("Dock: /hive/drone.lua dock LENGTH [Y]")
+    print("Auto: /hive/drone.lua auto MINE Y")
+    -- First boot at a complete docking bay registers its GPS position without moving.
+    if fs and textutils and turtle.inspectUp and turtle.inspectDown then
+        local savedHome=registerHome()
+        local active=readData(activePath)
+        if active and active.active then
+            if savedHome and same(position(),savedHome) then
+                state.status,state.detail="PAUSED","At dock; rerun auto to resume"
+            else
+                state.status,state.detail="RECOVERY","Interrupted auto mission; return to saved dock"
+            end
+        elseif savedHome then
+            state.detail="Registered dock: "..savedHome.x..","..savedHome.y..","..savedHome.z
+        end
+    end
     telemetry()
+elseif autoMode then
+    assert(lengthArg and lengthArg:match("^[%w_-]+$") and #lengthArg<=32,
+        "Usage: /hive/drone.lua auto MINE Y")
+    assert(targetY and targetY%1==0 and targetY>=-64 and targetY<=319,"Specify integer mining Y")
+    zone=getZone(lengthArg)
+    assert(targetY>=zone.minY and targetY<=zone.maxY,"Mining Y outside mine bounds")
+    assert(registerHome(),"Place turtle between fuel and output chests to register home")
+    tracked=position()
+    assert(same(tracked,home),"Not at registered home; recover manually first")
+    assert(not inZone(home),"Dock must be outside mining zone")
+    parallel.waitForAll(telemetry,autoMine)
 elseif mode == "mine" or mode == "dock" then
     if not length or length % 1 ~= 0 or length < 1 or length > 64 then
         error("Length must be an integer from 1 to 64.", 0)
@@ -460,5 +768,5 @@ elseif mode == "mine" or mode == "dock" then
     -- Telemetry runs concurrently, and continues after the mission returns.
     parallel.waitForAll(telemetry, function() mine(y) end)
 else
-    error("Usage: /hive/drone.lua mine|dock LENGTH [Y]", 0)
+    error("Usage: /hive/drone.lua mine|dock LENGTH [Y] or auto MINE Y", 0)
 end
