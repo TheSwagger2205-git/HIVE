@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.4.1 — dedicated mines and continuous mining
+## Current version: v0.4.2 — dedicated mines and continuous mining
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -82,7 +82,7 @@ This scans connected ores beside the tunnel at its current Y and returns to the 
 /hive/drone.lua mine 8 60
 ```
 
-The optional Y must be at or below your current position, and no more than 160 blocks lower. Use a disposable test area, not your docking bay. Length is capped at 64; vein exploration is capped at 6 steps deep and 24 branches per tunnel position. It only detects exposed, face-connected ores, including many modded ores via common tags and name fallback. It cannot find all hidden or unusually untagged ores.
+The optional Y must be at or below your current position, and no more than 160 blocks lower. Use a disposable test area, not your docking bay. Length is capped at 64; vein exploration follows exposed, face-connected ores without a fixed depth or block-count cap, subject to return fuel, inventory, docking and route safety. It only detects exposed, face-connected ores, including many modded ores via common tags and name fallback. It cannot find all hidden or unusually untagged ores.
 
 The turtle refuses unrecognized tunnel blocks, known fluids, bedrock and waterlogged blocks; this is not a guarantee against liquids, falling blocks, or player-built structures made from natural blocks. It conserves a 12-move fuel buffer and stops outbound activity with 15 occupied inventory slots. It returns along the successful-movement trail without digging on the way home; a blocked return requires manual recovery. No resources are discarded.
 
@@ -143,7 +143,9 @@ For the example above, a dock at **100,70,100 facing south (+Z)** is aligned wit
 - Horizontal corridor at Y=60: X=100, Z=102 through 109.
 - First authorized mining block: 100,60,110.
 
-The drone moves through existing corridors only; it refuses to dig transit blocks. It enters the near side of the zone, excavates a header inside the zone and creates longitudinal tunnels every three blocks, including the last edge lane if necessary. It checks GPS and the prospective block's coordinates before every dig and mining move. Vein scanning also respects the full X/Y/Z boundary.
+The drone moves through existing corridors only; it refuses to dig transit blocks. It enters the near side of the zone, excavates a header inside the zone and creates longitudinal tunnels every three blocks, including the last edge lane if necessary. It checks GPS before every dig and mining move. Ordinary excavation remains restricted to the registered cuboid, while a face-connected ore vein may be followed beyond any X/Y/Z boundary. Outside the zone, only recognized ores may be dug; ordinary blocks are not mined to reach hidden ore. User-placed ore can also be mined if connected.
+
+The v0.4.2 ore algorithm revision restarts existing completed-lane checkpoints once so it can revisit old tunnels and collect eligible ore. The initial fuel target includes a small vein allowance, and docking raises it as a long vein requires more return/replay fuel, up to turtle fuel capacity. No additional chunks are force-loaded; keep vein excursions loaded or recover manually if necessary.
 
 The zone must be directly ahead of the dock relative to its registered facing, spanning the dock's perpendicular coordinate. Mining begins at least two blocks ahead, with up to 512 blocks of forward transit and 160 blocks of vertical transit. The example uses a downward shaft; an upward clear shaft is also supported. No digging occurs in the access corridor.
 

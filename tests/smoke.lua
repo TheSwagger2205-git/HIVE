@@ -361,6 +361,9 @@ local function autoTest(options)
     local edgeStone=key(0,mineY,zone.maxZ+1)
     world[edgeOre]={name="minecraft:diamond_ore"}
     world[edgeStone]={name="minecraft:stone"}
+    if options.longVein then
+        for a=5,33 do world[key(a,mineY,zone.minZ+1)]={name="minecraft:diamond_ore"} end
+    end
     if options.offset then world["0,76,1"]={name="minecraft:stone"} end
     if options.blocked then world["0,77,2"]={name="minecraft:stone"} end
     local function atDock()return x==0 and y==77 and z==0 end
@@ -376,10 +379,11 @@ local function autoTest(options)
     end
     local function dig(dir)
         local a,b,c=nextPos(dir)
-        assert(a>=zone.minX and a<=zone.maxX and b>=zone.minY and b<=zone.maxY
-            and c>=zone.minZ and c<=zone.maxZ,"Dug outside authorized zone")
         local k=key(a,b,c)
         if not world[k] then return false,"No block" end
+        local inside=a>=zone.minX and a<=zone.maxX and b>=zone.minY and b<=zone.maxY
+            and c>=zone.minZ and c<=zone.maxZ
+        assert(inside or world[k].name:match("_ore$"),"Dug non-ore outside authorized zone")
         for slot=1,16 do
             if not cargo[slot] then cargo[slot]=world[k].name;world[k]=nil;dug=dug+1;return true end
         end
@@ -442,12 +446,13 @@ local function autoTest(options)
     ok,err=run("drone/startup.lua",env,"auto","MINE-01",tostring(mineY),options.offset and tostring(options.offset))
     assert(not ok and err==sentinel,tostring(err))
     assert(atDock() and heading==0,"Auto did not return to home")
-    assert(world[edgeOre] and world[edgeStone],"Boundary blocks removed")
+    assert(world[edgeStone],"Non-ore boundary block removed")
+    if packet.status=="ZONE_DONE" and dug>0 then assert(not world[edgeOre],"Connected boundary ore was missed") end
     if options.offset then assert(world["0,76,1"],"Old shaft route was excavated") end
     return packet,dug,moves,disk,serialized,unloaded
 end
 local auto,dug,moves,disk,serialized,unloaded=autoTest()
-assert(auto.status=="ZONE_DONE" and auto.lanes==3 and auto.lane==3 and auto.ore==1)
+assert(auto.status=="ZONE_DONE" and auto.lanes==3 and auto.lane==3 and auto.ore==2)
 assert(dug>0 and unloaded==dug)
 auto,dug,moves=autoTest({disk=disk,serialized=serialized})
 assert(auto.status=="ZONE_DONE" and dug==0,"Finished lanes repeated")
@@ -459,6 +464,8 @@ auto,dug=autoTest({loseGPS=true})
 assert(auto.status=="RETURNED" and dug==1 and auto.detail:find("GPS"),"GPS loss did not stop digging")
 auto,dug,moves=autoTest({offset=6})
 assert(auto.status=="ZONE_DONE" and dug>0 and auto.lanes==3,"Configurable shaft mission failed")
+auto,dug,moves=autoTest({longVein=true})
+assert(auto.status=="ZONE_DONE" and auto.ore==31,"Long connected vein was not fully mined")
 -- Validate mine registry response and normalized corners.
 local sent
 ok,err=run("mine/startup.lua",{

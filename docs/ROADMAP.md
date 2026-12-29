@@ -71,3 +71,10 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 
 - Configurable clear horizontal distance from the registered docking position to the shaft, using `auto MINE Y [SHAFT_OFFSET]` (default 1).
 - Test an existing shaft six blocks ahead of the dock; the original one-block-offset path must remain untouched.
+
+### v0.4.2
+
+- Face-connected veins can cross zone boundaries; only recognized ore blocks may be excavated outside the cuboid.
+- Iterative vein traversal removes the fixed six-depth/24-block limits. Dock fuel target grows as necessary to replay long veins.
+- GPS verification, no ordinary excavation outside the zone, fuel/inventory checks, and return-path safety remain.
+- Existing automatic lane checkpoints restart once under the ore traversal revision.

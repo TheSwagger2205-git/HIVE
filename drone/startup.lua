@@ -1,4 +1,4 @@
--- HIVE v0.4.1: bounded strip mining + face-connected vein following.
+-- HIVE v0.4.2: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -120,7 +120,7 @@ end
 -- No absolute heading is assumed. The reverse of each successful move is known.
 local heading = 0
 local trail = {}
-local margin, maxBranchDepth, maxVein = 12, 6, 24
+local margin, initialVeinAllowance = 12, 6
 local fuelGoal, maxServices, serviceBaseline = 512, 128, 0
 local serviceAndResume
 local dockFailure
@@ -163,11 +163,11 @@ local function verifyPosition()
     end
     return true
 end
-local function safeDig(dir)
+local function safeDig(dir, oreOnly)
     if not autoMode then return true end
     local ok,err=verifyPosition()
     if not ok then return false,err end
-    if not inZone(predicted(dir)) then return false,"Mining boundary reached" end
+    if not oreOnly and not inZone(predicted(dir)) then return false,"Mining boundary reached" end
     return true
 end
 
@@ -213,7 +213,7 @@ local function reserve()
 end
 
 local function step(dir, oreOnly)
-    if autoMode and not inZone(predicted(dir)) then return false, "Mining boundary reached" end
+    if autoMode and not oreOnly and not inZone(predicted(dir)) then return false, "Mining boundary reached" end
     local enough, reason = reserve()
     if not enough then return false, reason end
     local ok, err = orient(dir)
@@ -221,6 +221,7 @@ local function step(dir, oreOnly)
     local inspect, dig, move = methods(dir)
     local present, block = inspect()
     if oreOnly and (not present or not isOre(block)) then return false, "Ore disappeared" end
+    local minedOre = false
     -- At most four digs handle falling gravel without unlimited excavation.
     for attempt = 1, 4 do
         if not present then break end
@@ -235,16 +236,24 @@ local function step(dir, oreOnly)
         if not canDig(block, oreOnly) then
             return false, "Protected: " .. tostring(block.name)
         end
-        ok, err = safeDig(dir)
+        ok, err = safeDig(dir, oreOnly)
         if not ok then return false, err end
+        -- GPS lookup may yield; inspect again right before the dig. Outside the
+        -- cuboid only a currently recognized ore may be broken, never host rock.
+        present, block = inspect()
+        if not present then break end
+        if not canDig(block, oreOnly) then
+            return false, "Protected: " .. tostring(block.name)
+        end
         ok, err = dig()
         if not ok then return false, err or "Dig failed" end
         state.blocks = state.blocks + 1
-        if isOre(block) then state.ore = state.ore + 1 end
+        if isOre(block) then state.ore = state.ore + 1; minedOre = true end
         present, block = inspect()
     end
     if present then return false, "Repeated falling/blocked block" end
-    ok, err = safeDig(dir)
+    if oreOnly and not minedOre then return false, "Ore disappeared" end
+    ok, err = safeDig(dir, oreOnly)
     if not ok then return false, err end
     ok, err = move()
     if not ok then return false, err or "Move failed" end
@@ -396,6 +405,14 @@ serviceAndResume = function(reason)
     end
     local ok, err = face(0)
     if not ok then return false, err end
+    -- Long connected veins may exceed the original fuel estimate. Raise the
+    -- dock target enough for replay, another step, and a complete return.
+    local limit = turtle.getFuelLimit()
+    if limit ~= "unlimited" then
+        local required = 2 * #savedTrail + margin + 2
+        if limit < required then return false, "Vein exceeds fuel capacity" end
+        fuelGoal = math.max(fuelGoal, math.min(limit, required + 64))
+    end
     ok, err = serviceDock()
     if not ok then return false, err end
 
@@ -412,22 +429,34 @@ serviceAndResume = function(reason)
     return true
 end
 
-local function scan(depth, budget)
-    if depth >= maxBranchDepth or budget.remaining <= 0 then return true end
-    for dir = 0, 5 do
-        if budget.remaining <= 0 then break end
-        local ok, err = orient(dir)
-        if not ok then return false, err end
-        local inspect = methods(dir)
-        local present, block = inspect()
-        if present and isOre(block) and not hazard(block) and (not autoMode or inZone(predicted(dir))) then
-            ok, err = step(dir, true)
+-- Iterative depth-first traversal: no fixed vein depth or ore count.
+-- Only face-connected, currently recognized ores are entered; keep breadcrumbs
+-- for docking and return, without mining ordinary blocks beyond the zone.
+local function scan()
+    local stack = {{nextDir = 0}}
+    while #stack > 0 do
+        local frame = stack[#stack]
+        if frame.nextDir >= 6 then
+            stack[#stack] = nil
+            if #stack > 0 then
+                local ok, err = reverseOne()
+                if not ok then return false, err end
+            end
+        else
+            local dir = frame.nextDir
+            frame.nextDir = dir + 1
+            local ok, err = orient(dir)
             if not ok then return false, err end
-            budget.remaining = budget.remaining - 1
-            ok, err = scan(depth + 1, budget)
-            if not ok then return false, err end
-            ok, err = reverseOne()
-            if not ok then return false, err end
+            local inspect = methods(dir)
+            local present, block = inspect()
+            if present and isOre(block) and not hazard(block) then
+                ok, err = step(dir, true)
+                if ok then
+                    stack[#stack + 1] = {nextDir = 0}
+                elseif err ~= "Ore disappeared" then
+                    return false, err
+                end
+            end
         end
     end
     return true
@@ -438,7 +467,7 @@ local function mine(startY)
     state.length = length
     if dockMode then
         -- Enough for the deepest possible breadcrumb route and one more move.
-        local required = 2 * (1 + startY - targetY + length + maxBranchDepth) + margin + 2
+        local required = 2 * (1 + startY - targetY + length + initialVeinAllowance) + margin + 2
         fuelGoal = math.max(512, required)
         local limit = turtle.getFuelLimit()
         if limit ~= "unlimited" then
@@ -472,14 +501,14 @@ local function mine(startY)
     if not reason then
         state.status, state.detail = "MINING", "Scanning tunnel"
         -- Scan at the target level, including the initial cell, before moving.
-        local ok, err = scan(0, {remaining = maxVein})
+        local ok, err = scan()
         if not ok then reason = err end
         for i = 1, length do
             if reason then break end
             ok, err = step(0, false)
             if not ok then reason = err; break end
             state.progress = i
-            ok, err = scan(0, {remaining = maxVein})
+            ok, err = scan()
             if not ok then reason = err; break end
         end
     end
@@ -649,7 +678,7 @@ local function autoMine()
     if lanes[#lanes]~=vMax then lanes[#lanes+1]=vMax end
     state.lanes=#lanes
     state.length=uMax-uMin+1
-    local required=2*(uMax-hu+math.abs(home.y-targetY)+(vMax-vMin)+maxBranchDepth)+margin+2
+    local required=2*(uMax-hu+math.abs(home.y-targetY)+(vMax-vMin)+initialVeinAllowance)+margin+2
     local limit=turtle.getFuelLimit()
     if limit~="unlimited" and limit<required then
         state.status,state.detail="ZONE_ERROR","Mine exceeds return fuel capacity";return
@@ -660,7 +689,7 @@ local function autoMine()
         ok,err=serviceDock()
         if not ok then state.status,state.detail="DOCK_ERROR",err;return end
     end
-    local key=table.concat({zone.name,targetY,zone.minX,zone.minY,zone.minZ,zone.maxX,zone.maxY,zone.maxZ,home.x,home.y,home.z,fx,fz},":")
+    local key=table.concat({"ore-v2",zone.name,targetY,zone.minX,zone.minY,zone.minZ,zone.maxX,zone.maxY,zone.maxZ,home.x,home.y,home.z,fx,fz},":")
     local saved=readData(autoPath)
     local nextLane=1
     if saved and saved.key==key then
@@ -700,13 +729,13 @@ local function autoMine()
             if not yes then return false,why end
         end
         state.progress=1
-        yes,why=scan(0,{remaining=maxVein})
+        yes,why=scan()
         if not yes then return false,why end
         for n=2,state.length do
             yes,why=step(0,false)
             if not yes then return false,why end
             state.progress=n
-            yes,why=scan(0,{remaining=maxVein})
+            yes,why=scan()
             if not yes then return false,why end
         end
         return true
@@ -723,7 +752,7 @@ local function autoMine()
     saveData(activePath,{active=false})
 end
 
-print("HIVE v0.4.1 | " .. name)
+print("HIVE v0.4.2 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")
