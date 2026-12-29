@@ -3,8 +3,8 @@
 | Version | Milestone | State |
 | --- | --- | --- |
 | 0.1 | GPS, wireless telemetry, fleet monitor, installer | Telemetry and GPS verified in creative world |
-| 0.2 | Bounded movement, relative heading, ore recognition, strip + vein mining, breadcrumb return | Implemented; Minecraft testing pending |
-| 0.3 | Docking, unloading, refuelling, return fuel reserve | Planned |
+| 0.2 | Bounded movement, relative heading, ore recognition, strip + vein mining, breadcrumb return | Verified in creative world |
+| 0.3 | Docking, unloading, refuelling, return fuel reserve, resume same mission | Implemented; Minecraft testing pending |
 | 0.4 | Persistent missions, bounded mining areas, restart recovery | Planned |
 | 0.5 | Fleet assignments, collision avoidance, remote commands | Planned |
 | 1.0 | Reliable autonomous mining operations | Planned |
@@ -41,4 +41,14 @@
 - [ ] Test a blocked outward path with a chest, and a short downward mission.
 - [ ] Confirm reboot starts IDLE, not another mining mission.
 
-Do not deploy unattended in survival yet. No liquid handling guarantee, persistent movement history, docking or automated recovery exists.
+## v0.3 in-game acceptance test
+
+- [ ] Add a chest above the turtle for cargo and a chest below for coal.
+- [ ] Ensure the front block is clear, and update the controller and drone.
+- [ ] Launch `/hive/drone.lua dock 8` with zero fuel and check it refuels, mines, and unloads on return.
+- [ ] Use a larger mission through diverse ores to force 15 occupied slots; observe RETURNING, UNLOADING, REFUELLING, RESUMING and continued mining.
+- [ ] Check the two chests remain intact after a short downward mission.
+- [ ] Test empty fuel, full output, and a blocked front route; confirm a reported failure and no unintentional item drops.
+- [ ] Confirm the drone stays docked after mission completion and starts idle after reboot.
+
+Do not deploy unattended in survival yet. Liquids and falling blocks can still obstruct routes. Persistent movement history, restart recovery, continuous scheduling, and remote recall are not implemented.

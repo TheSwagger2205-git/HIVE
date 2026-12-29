@@ -1,4 +1,4 @@
--- HIVE v0.2.0 installer
+-- HIVE v0.3.0 installer
 local args = {...}
 local role = args[1]
 local base = "https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/"

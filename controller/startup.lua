@@ -1,4 +1,4 @@
--- HIVE v0.2.0 headquarters: wireless status dashboard.
+-- HIVE v0.3.0 headquarters: wireless status dashboard.
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
 local monitor = peripheral.find("monitor")
 assert(modem, "No wireless modem attached.")
@@ -35,6 +35,7 @@ local function receive(id, message)
         ore = number(message.ore) and math.max(0, math.floor(message.ore)) or 0,
         progress = number(message.progress) and math.max(0, math.floor(message.progress)) or 0,
         length = number(message.length) and math.max(0,math.floor(message.length)) or 0,
+        docks = number(message.docks) and math.max(0, math.floor(message.docks)) or 0,
         detail = type(message.detail) == "string" and clean(message.detail):sub(1, 64) or "",
         seen = os.clock()
     }
@@ -59,7 +60,7 @@ local function draw()
     end
     table.sort(ids)
     line(1, "HIVE | MINING CONTROL", colors.lime)
-    line(2, "Online: " .. online .. "/" .. #ids .. " | v0.2.0")
+    line(2, "Online: " .. online .. "/" .. #ids .. " | v0.3.0")
     if #ids == 0 then
         line(4, "Waiting for drones...", colors.gray)
         return
@@ -82,7 +83,7 @@ local function draw()
             live and colors.lime or colors.red)
         line(row + 1, "XYZ: " .. d.position)
         line(row + 2, "Fuel: " .. tostring(d.fuel) .. " | Slots: " .. d.occupied .. "/16")
-        line(row + 3, "Ore: " .. d.ore .. " | Tunnel: " .. d.progress .. "/" .. d.length)
+        line(row + 3, "Ore: " .. d.ore .. " | Tunnel: " .. d.progress .. "/" .. d.length .. " | D: " .. d.docks)
         line(row + 4, live and (d.detail ~= "" and d.detail or ("ID: " .. id)) or ("Seen: " .. math.floor(now - d.seen) .. "s"), live and colors.lightGray or colors.red)
     end
 end

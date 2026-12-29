@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.2.0 — mining intelligence
+## Current version: v0.3.0 — autonomous docking
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -13,7 +13,8 @@ HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed i
 - Single-line role installer with automatic startup
 - Explicit bounded strip-mining missions, optional descent to a target Y, and face-connected ore scanning
 - Breadcrumb return, fuel reserve, and early inventory stop
-- No movement on boot; automatic unloading and restart recovery are still planned
+- Optional docking mode with cargo unloading, refuelling, and resuming an interrupted mining trip
+- No movement on boot; persistent restart recovery and infinite missions are still planned
 
 ## Quick start
 
@@ -85,6 +86,40 @@ The turtle refuses unrecognized tunnel blocks, known fluids, bedrock and waterlo
 
 **Do not reboot, break, or terminate a drone mid-mission:** movement history is currently in memory only. If interrupted, find it using the last reported GPS position and recover it manually. Do not start a fresh mission until you have verified its position and heading. Ctrl+T is available for emergencies, but is not a recall command. Telemetry continues once the mission finishes.
 
+## Autonomous dock mode (v0.3)
+
+Build a simple dock using normal chests (or barrels):
+
+```text
+   [ Cargo chest ]
+   [    Turtle   ]  -> clear departure block -> mining lane
+   [ Fuel chest  ]
+```
+
+The turtle must start directly between the two containers, facing a clear block away from the base. Put coal or charcoal in the lower chest and leave room in the upper chest. Do not put tools or items you want to keep inside the turtle inventory: dock mode unloads all cargo, even items already present at launch.
+
+Update both HQ and turtle, then stop the turtle's idle telemetry with Ctrl+T. Start a bounded docking mission:
+
+```sh
+/hive/drone.lua dock 16
+```
+
+Optional target depth:
+
+```sh
+/hive/drone.lua dock 16 60
+```
+
+The turtle unloads its inventory and refuels to at least 512 fuel (or a calculated higher target when required and supported by its fuel capacity). It leaves the dock through the clear block ahead, **then** descends if a target Y is provided. It mines the requested tunnel length beyond that departure block.
+
+When the inventory reaches its outbound threshold or fuel needs attention, the turtle returns along its breadcrumbs, unloads and refuels, then travels the same cleared path back to the exact previous mining position and orientation. It resumes the same bounded mission, including any interrupted vein scan. At mission completion it returns to the dock, unloads and tops up fuel, and stays there reporting telemetry.
+
+The dashboard now reports completed dock services (`D`), including initial and final servicing. A complete uncomplicated trip normally shows D: 2; interrupted/resumed missions show more.
+
+If a chest is missing/full, the fuel chest is empty, the fuel is invalid, or the path becomes blocked, the drone stops or returns safely where possible and reports a reason. No items are intentionally dropped into the world; the expected chest must be detected before each transfer. Keep the dock and route loaded and clear. The code only accepts normal chests, trapped chests and barrels; modded containers are not supported yet. Use coal or charcoal for initial tests.
+
+This is not a continuous mining scheduler. A new mission must be launched explicitly when the current one is done. Manual `mine` mode still works. Do not interrupt an active mission except in an emergency; return/resume paths are still in memory only. Full restart recovery is a later milestone.
+
 ## Updating and stopping
 
 The installer downloads from the public main branch, writes the selected role under `/hive/`, and manages its own `/startup/hive.lua` launcher. It does not replace unrelated startup files. Re-run the same installer command to update that role.
@@ -102,7 +137,7 @@ Only install one role per computer. Installing another role changes the HIVE sta
 | GPS unavailable | All four hosts must run concurrently, have correct coordinates, be non-coplanar, and remain within modem reach. |
 | No monitor | Attach the monitor directly or via an accessible wired peripheral network. |
 | Drone offline | Check the drone is running, chunk-loaded, in the same dimension, and within wireless range. |
-| Fuel 0 | Telemetry works without fuel. Refuel manually before launching a mission. |
+| Fuel 0 | Telemetry works without fuel. Use manual refuel for mine mode, or stock the lower chest for dock mode. |
 
 Telemetry is unauthenticated and is intended for a trusted test world. It accepts no remote commands.
 
@@ -113,7 +148,7 @@ Telemetry is unauthenticated and is intended for a trusted test world. It accept
 - `controller/startup.lua` — fleet dashboard
 - `drone/startup.lua` — telemetry reporter
 - [Development roadmap and test checklist](docs/ROADMAP.md)
-- `tests/smoke.lua` — mocked GPS, telemetry, offline-state, installer, mining, ore recognition, and return tests
+- `tests/smoke.lua` — mocked GPS, telemetry, offline-state, installer, mining, ore recognition, return, docking, chest failure, and resume tests
 
 Run `lua tests/smoke.lua` locally with Lua 5.2+ (or `texlua tests/smoke.lua`). These are not a substitute for in-game testing.
 

@@ -1,5 +1,5 @@
--- HIVE v0.2.0: bounded strip mining + face-connected vein following.
--- No automated movement on startup. Launch explicitly with mine LENGTH [Y].
+-- HIVE v0.3.0: bounded strip mining + face-connected vein following.
+-- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
 assert(modem, "No wireless modem equipped.")
@@ -13,9 +13,10 @@ end
 
 local mode, lengthArg, depthArg = ...
 local length, targetY = tonumber(lengthArg), tonumber(depthArg)
+local dockMode = mode == "dock"
 local protocol = "HIVE.telemetry.v1"
 local state = {status = "IDLE", detail = "Awaiting mission", ore = 0, blocks = 0,
-    progress = 0, length = 0}
+    progress = 0, length = 0, docks = 0}
 local function round(n) return math.floor(n + 0.5) end
 local function slots()
     local occupied = 0
@@ -36,7 +37,7 @@ local function telemetry()
             gps = x ~= nil, x = x, y = y, z = z,
             fuel = fuel, fuelLimit = turtle.getFuelLimit(), occupied = occupied,
             ore = state.ore, blocks = state.blocks,
-            progress = state.progress, length = state.length
+            progress = state.progress, length = state.length, docks = state.docks
         }, protocol)
         local pos = x and string.format("%d, %d, %d", x, y, z) or "GPS unavailable"
         term.setCursorPos(1, 4)
@@ -46,6 +47,7 @@ local function telemetry()
             "Fuel: " .. tostring(fuel) .. " | Slots: " .. occupied .. "/16",
             "Status: " .. state.status,
             "Ore: " .. state.ore .. " | Tunnel: " .. state.progress .. "/" .. state.length,
+            "Dock services: " .. state.docks,
             state.detail
         }
         for i, line in ipairs(lines) do
@@ -107,6 +109,9 @@ end
 local heading = 0
 local trail = {}
 local margin, maxBranchDepth, maxVein = 12, 6, 24
+local fuelGoal, maxServices = 512, 128
+local serviceAndResume
+local dockFailure
 local function face(dir)
     while heading ~= dir do
         if (dir - heading) % 4 == 3 then
@@ -130,7 +135,7 @@ local function orient(dir)
     if dir < 4 then return face(dir) end
     return true
 end
-local function reserve()
+local function ready()
     local fuel = turtle.getFuelLevel()
     -- One outbound move now, all breadcrumb moves back, plus a buffer.
     if fuel ~= "unlimited" and fuel < #trail + 2 + margin then
@@ -138,6 +143,14 @@ local function reserve()
     end
     if slots() >= 15 then return false, "Inventory nearly full" end
     return true
+end
+
+local function reserve()
+    local ok, reason = ready()
+    if ok or not dockMode then return ok, reason end
+    ok, reason = serviceAndResume(reason)
+    if not ok then return false, reason end
+    return ready()
 end
 
 local function step(dir, oreOnly)
@@ -156,6 +169,12 @@ local function step(dir, oreOnly)
         end
         enough, reason = reserve()
         if not enough then return false, reason end
+        -- A service trip can change the world while away. Recheck before digging.
+        present, block = inspect()
+        if not present then break end
+        if not canDig(block, oreOnly) then
+            return false, "Protected: " .. tostring(block.name)
+        end
         ok, err = dig()
         if not ok then return false, err or "Dig failed" end
         state.blocks = state.blocks + 1
@@ -183,6 +202,140 @@ local function reverseOne()
     return true
 end
 
+-- A docking bay has an output chest above and a fuel chest below.
+-- Only explicitly supported containers can be used, to avoid ejecting items into air.
+local containers = {
+    ["minecraft:chest"] = true, ["minecraft:trapped_chest"] = true,
+    ["minecraft:barrel"] = true
+}
+local function isContainer(inspect)
+    local present, block = inspect()
+    return present and block and containers[block.name] == true
+end
+local function checkDock()
+    if not isContainer(turtle.inspectUp) then return false, "Output chest missing above" end
+    if not isContainer(turtle.inspectDown) then return false, "Fuel chest missing below" end
+    return true
+end
+
+local function serviceDock()
+    if #trail ~= 0 then return false, "Not at launch dock" end
+    local ok, err = checkDock()
+    if not ok then dockFailure = err; return false, err end
+    if state.docks >= maxServices then
+        dockFailure = "Dock service limit reached"
+        return false, dockFailure
+    end
+
+    state.status, state.detail = "UNLOADING", "Depositing all cargo"
+    for slot = 1, 16 do
+        if turtle.getItemCount(slot) > 0 then
+            if not isContainer(turtle.inspectUp) then
+                dockFailure = "Output chest missing"
+                return false, dockFailure
+            end
+            turtle.select(slot)
+            turtle.dropUp()
+            if turtle.getItemCount(slot) > 0 then
+                dockFailure = "Output chest full"
+                return false, dockFailure
+            end
+        end
+    end
+
+    state.status, state.detail = "REFUELLING", "Fuel target: " .. fuelGoal
+    turtle.select(1)
+    if turtle.getFuelLevel() ~= "unlimited" then
+        local attempts = 0
+        while turtle.getFuelLevel() < fuelGoal do
+            attempts = attempts + 1
+            if attempts > 128 then
+                dockFailure = "Fuel attempt limit reached"
+                return false, dockFailure
+            end
+            if not isContainer(turtle.inspectDown) then
+                dockFailure = "Fuel chest missing"
+                return false, dockFailure
+            end
+            if turtle.getItemCount(1) ~= 0 then
+                dockFailure = "Fuel slot not empty"
+                return false, dockFailure
+            end
+            if not turtle.suckDown(1) then
+                dockFailure = "Fuel chest empty"
+                return false, dockFailure
+            end
+            if not turtle.refuel(0) then
+                -- Return unsuitable fuel only into a recognized container.
+                if isContainer(turtle.inspectDown) then turtle.dropDown() end
+                dockFailure = "Invalid fuel in bottom chest"
+                return false, dockFailure
+            end
+            local before = turtle.getFuelLevel()
+            if not turtle.refuel(1) or turtle.getFuelLevel() <= before then
+                if turtle.getItemCount(1) > 0 and isContainer(turtle.inspectDown) then
+                    turtle.dropDown()
+                end
+                dockFailure = "Refuel failed"
+                return false, dockFailure
+            end
+            -- Fuel containers (e.g. a lava bucket) may leave an empty container.
+            if turtle.getItemCount(1) > 0 then
+                if not isContainer(turtle.inspectDown) then
+                    dockFailure = "Fuel chest missing"
+                    return false, dockFailure
+                end
+                turtle.dropDown()
+                if turtle.getItemCount(1) > 0 then
+                    dockFailure = "Cannot return fuel container"
+                    return false, dockFailure
+                end
+            end
+        end
+    end
+    state.docks = state.docks + 1
+    return true
+end
+
+-- Travel along an existing path without digging. Record only successful moves.
+local function clearMove(dir)
+    local ok, err = orient(dir)
+    if not ok then return false, err end
+    local inspect, _, move = methods(dir)
+    if inspect() then return false, "Clear route blocked" end
+    ok, err = move()
+    if not ok then return false, err or "Clear move failed" end
+    trail[#trail + 1] = dir
+    return true
+end
+
+serviceAndResume = function(reason)
+    local savedStatus, savedDetail, savedHeading = state.status, state.detail, heading
+    local savedTrail = {}
+    for i, dir in ipairs(trail) do savedTrail[i] = dir end
+    state.status, state.detail = "RETURNING", reason
+    while #trail > 0 do
+        local ok, err = reverseOne()
+        if not ok then return false, err end
+    end
+    local ok, err = face(0)
+    if not ok then return false, err end
+    ok, err = serviceDock()
+    if not ok then return false, err end
+
+    state.status, state.detail = "RESUMING", "Retracing " .. #savedTrail .. " moves"
+    for _, dir in ipairs(savedTrail) do
+        ok, err = ready()
+        if not ok then return false, err end
+        ok, err = clearMove(dir)
+        if not ok then return false, "Resume: " .. err end
+    end
+    ok, err = face(savedHeading)
+    if not ok then return false, err end
+    state.status, state.detail = savedStatus, savedDetail
+    return true
+end
+
 local function scan(depth, budget)
     if depth >= maxBranchDepth or budget.remaining <= 0 then return true end
     for dir = 0, 5 do
@@ -207,6 +360,32 @@ end
 local function mine(startY)
     local reason
     state.length = length
+    if dockMode then
+        -- Enough for the deepest possible breadcrumb route and one more move.
+        local required = 2 * (1 + startY - targetY + length + maxBranchDepth) + margin + 2
+        fuelGoal = math.max(512, required)
+        local limit = turtle.getFuelLimit()
+        if limit ~= "unlimited" then
+            if limit < required then
+                state.status, state.detail = "DOCK_ERROR", "Fuel capacity too low"
+                return
+            end
+            fuelGoal = math.min(fuelGoal, limit)
+        end
+        local ok, err = serviceDock()
+        if not ok then
+            state.status, state.detail = "DOCK_ERROR", err
+            return
+        end
+        state.status, state.detail = "DEPLOYING", "Leaving docking bay"
+        -- Step into a clear lane first: never descend through the fuel chest.
+        ok, err = ready()
+        if ok then ok, err = clearMove(0) end
+        if not ok then
+            state.status, state.detail = "DOCK_ERROR", err
+            return
+        end
+    end
     if targetY and targetY < startY then
         state.status, state.detail = "DEPLOYING", "Descending to Y " .. targetY
         for _ = 1, startY - targetY do
@@ -243,16 +422,28 @@ local function mine(startY)
         state.status, state.detail = "BLOCKED", err
         return
     end
+    if dockMode then
+        if dockFailure then
+            state.status, state.detail = "DOCK_ERROR", dockFailure
+            return
+        end
+        local serviced, serviceErr = serviceDock()
+        if not serviced then
+            state.status, state.detail = "DOCK_ERROR", serviceErr
+            return
+        end
+    end
     state.status = reason and "RETURNED" or "COMPLETE"
-    state.detail = reason or "Back at launch position"
+    state.detail = reason or (dockMode and "Docked; cargo unloaded" or "Back at launch position")
 end
 
-print("HIVE v0.2.0 | " .. name)
+print("HIVE v0.3.0 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")
+    print("Dock: /hive/drone.lua dock LENGTH [Y]")
     telemetry()
-elseif mode == "mine" then
+elseif mode == "mine" or mode == "dock" then
     if not length or length % 1 ~= 0 or length < 1 or length > 64 then
         error("Length must be an integer from 1 to 64.", 0)
     end
@@ -269,5 +460,5 @@ elseif mode == "mine" then
     -- Telemetry runs concurrently, and continues after the mission returns.
     parallel.waitForAll(telemetry, function() mine(y) end)
 else
-    error("Usage: /hive/drone.lua mine LENGTH [Y]", 0)
+    error("Usage: /hive/drone.lua mine|dock LENGTH [Y]", 0)
 end
