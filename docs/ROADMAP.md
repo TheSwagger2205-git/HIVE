@@ -2,8 +2,8 @@
 
 | Version | Milestone | State |
 | --- | --- | --- |
-| 0.1 | GPS, wireless telemetry, fleet monitor, installer | Implemented; Minecraft testing pending |
-| 0.2 | Safe movement and heading calibration, ore recognition, strip + vein mining | Planned |
+| 0.1 | GPS, wireless telemetry, fleet monitor, installer | Telemetry and GPS verified in creative world |
+| 0.2 | Bounded movement, relative heading, ore recognition, strip + vein mining, breadcrumb return | Implemented; Minecraft testing pending |
 | 0.3 | Docking, unloading, refuelling, return fuel reserve | Planned |
 | 0.4 | Persistent missions, bounded mining areas, restart recovery | Planned |
 | 0.5 | Fleet assignments, collision avoidance, remote commands | Planned |
@@ -32,4 +32,13 @@
 - [ ] Repeat with a second drone and confirm both are shown.
 - [ ] Reboot every GPS host and HQ; verify automatic startup.
 
-Do not deploy the prototype unattended: it deliberately has no autonomous movement or mining yet.
+## v0.2 in-game acceptance test
+
+- [ ] Update HQ and drone; check v0.2.0, idle telemetry, and ore/tunnel counters.
+- [ ] Fuel the turtle, face a safe test wall, and run `/hive/drone.lua mine 8`.
+- [ ] Verify it follows adjacent vanilla and tagged modded ores, reports counters, and returns to its launch position and heading.
+- [ ] Test low fuel and nearly full inventory; verify early return without discarding items.
+- [ ] Test a blocked outward path with a chest, and a short downward mission.
+- [ ] Confirm reboot starts IDLE, not another mining mission.
+
+Do not deploy unattended in survival yet. No liquid handling guarantee, persistent movement history, docking or automated recovery exists.

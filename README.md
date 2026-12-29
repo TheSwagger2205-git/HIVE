@@ -4,14 +4,16 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.1.0 — telemetry prototype
+## Current version: v0.2.0 — mining intelligence
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
 - Live coordinates, fuel, inventory slot usage, and online/offline status
 - Automatic dashboard pagination for multiple drones
 - Single-line role installer with automatic startup
-- No autonomous movement or mining yet
+- Explicit bounded strip-mining missions, optional descent to a target Y, and face-connected ore scanning
+- Breadcrumb return, fuel reserve, and early inventory stop
+- No movement on boot; automatic unloading and restart recovery are still planned
 
 ## Quick start
 
@@ -61,7 +63,29 @@ wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.
 
 Use a unique label per turtle. Without a label, HIVE generates one from the computer ID. Headquarters should display the drone within a few seconds.
 
-### Updating and stopping
+### First mining mission
+
+Update both the controller and drone using the installer commands above (hold Ctrl+T to stop their running programs first). The drone initially remains idle. Stop it with Ctrl+T, put fuel in its selected inventory slot, and use the built-in `refuel` command. Keep at least two inventory slots empty.
+
+Place the turtle **away from the base**, facing a natural stone wall or a clear mining lane, with no valuables, other turtles, or water/lava nearby. The launch position is where it returns. On a fresh creative test, start with 8 blocks:
+
+```sh
+/hive/drone.lua mine 8
+```
+
+This scans connected ores beside the tunnel at its current Y and returns to the launch block, restoring the initial heading. For a test with a downward shaft to Y 60, use:
+
+```sh
+/hive/drone.lua mine 8 60
+```
+
+The optional Y must be at or below your current position, and no more than 160 blocks lower. Use a disposable test area, not your docking bay. Length is capped at 64; vein exploration is capped at 6 steps deep and 24 branches per tunnel position. It only detects exposed, face-connected ores, including many modded ores via common tags and name fallback. It cannot find all hidden or unusually untagged ores.
+
+The turtle refuses unrecognized tunnel blocks, known fluids, bedrock and waterlogged blocks; this is not a guarantee against liquids, falling blocks, or player-built structures made from natural blocks. It conserves a 12-move fuel buffer and stops outbound activity with 15 occupied inventory slots. It returns along the successful-movement trail without digging on the way home; a blocked return requires manual recovery. No resources are discarded.
+
+**Do not reboot, break, or terminate a drone mid-mission:** movement history is currently in memory only. If interrupted, find it using the last reported GPS position and recover it manually. Do not start a fresh mission until you have verified its position and heading. Ctrl+T is available for emergencies, but is not a recall command. Telemetry continues once the mission finishes.
+
+## Updating and stopping
 
 The installer downloads from the public main branch, writes the selected role under `/hive/`, and manages its own `/startup/hive.lua` launcher. It does not replace unrelated startup files. Re-run the same installer command to update that role.
 
@@ -78,7 +102,7 @@ Only install one role per computer. Installing another role changes the HIVE sta
 | GPS unavailable | All four hosts must run concurrently, have correct coordinates, be non-coplanar, and remain within modem reach. |
 | No monitor | Attach the monitor directly or via an accessible wired peripheral network. |
 | Drone offline | Check the drone is running, chunk-loaded, in the same dimension, and within wireless range. |
-| Fuel 0 | This prototype can transmit without fuel; movement will require fuel unless the config disables it. |
+| Fuel 0 | Telemetry works without fuel. Refuel manually before launching a mission. |
 
 Telemetry is unauthenticated and is intended for a trusted test world. It accepts no remote commands.
 
@@ -89,7 +113,7 @@ Telemetry is unauthenticated and is intended for a trusted test world. It accept
 - `controller/startup.lua` — fleet dashboard
 - `drone/startup.lua` — telemetry reporter
 - [Development roadmap and test checklist](docs/ROADMAP.md)
-- `tests/smoke.lua` — mocked GPS, telemetry, offline-state, and installer tests
+- `tests/smoke.lua` — mocked GPS, telemetry, offline-state, installer, mining, ore recognition, and return tests
 
 Run `lua tests/smoke.lua` locally with Lua 5.2+ (or `texlua tests/smoke.lua`). These are not a substitute for in-game testing.
 

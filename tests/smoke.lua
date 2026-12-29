@@ -32,7 +32,7 @@ local ok, err = run("drone/startup.lua", {
             packet = data
         end
     },
-    term = {setCursorPos = function() end, clearLine = function() end},
+    term = {setCursorPos = function() end, clearLine = function() end, getSize = function() return 39, 13 end, write = function() end},
     print = function() end,
     sleep = function() error(sentinel) end
 })
@@ -60,7 +60,7 @@ local controllerPeripheral = {
 local events = 0
 ok, err = run("controller/startup.lua", {
     peripheral = controllerPeripheral,
-    colors = {black = 1, white = 2, lime = 3, gray = 4, red = 5, yellow = 6},
+    colors = {black = 1, white = 2, lime = 3, gray = 4, red = 5, yellow = 6, lightGray = 7},
     os = {clock = function() return tick end},
     print = function() end,
     rednet = {
@@ -126,4 +126,89 @@ assert(table.concat(called, " ") == "/hive/gps.lua 710 77 -4934")
 disk["/startup/hive.lua"] = "-- unrelated script"
 ok, err = run("install.lua", installerEnv, "gps", "710", "77", "-4934")
 assert(not ok and disk["/startup/hive.lua"] == "-- unrelated script")
-print("HIVE smoke tests passed")
+-- Simulated world tests: actual turtle movement/physics still require Minecraft.
+local function mission(world, fuel, inventory, length, targetY)
+    local x, y, z, heading = 0, 77, 0, 0
+    local moves, dug, message = 0, {}, nil
+    local function key(a,b,c) return a .. "," .. b .. "," .. c end
+    local function nextPos(dir)
+        if dir == 4 then return x,y+1,z end
+        if dir == 5 then return x,y-1,z end
+        local dirs = {{0,1},{1,0},{0,-1},{-1,0}}
+        local d = dirs[heading+1]
+        return x+d[1],y,z+d[2]
+    end
+    local function inspect(dir)
+        local a,b,c = nextPos(dir)
+        local block = world[key(a,b,c)]
+        return block ~= nil, block
+    end
+    local function dig(dir)
+        local a,b,c = nextPos(dir)
+        local k = key(a,b,c)
+        if not world[k] then return false,"No block" end
+        dug[#dug+1] = world[k].name
+        world[k] = nil
+        return true
+    end
+    local function move(dir)
+        if fuel <= 0 then return false,"No fuel" end
+        if inspect(dir) then return false,"Blocked" end
+        x,y,z = nextPos(dir)
+        fuel = fuel - 1
+        moves = moves + 1
+        return true
+    end
+    local mockTurtle = {
+        inspect = function() return inspect(0) end,
+        inspectUp = function() return inspect(4) end,
+        inspectDown = function() return inspect(5) end,
+        dig = function() return dig(0) end,
+        digUp = function() return dig(4) end,
+        digDown = function() return dig(5) end,
+        forward = function() return move(0) end,
+        up = function() return move(4) end,
+        down = function() return move(5) end,
+        turnLeft = function() heading=(heading+3)%4; return true end,
+        turnRight = function() heading=(heading+1)%4; return true end,
+        getItemCount = function(slot) return slot <= inventory and 1 or 0 end,
+        getFuelLevel = function() return fuel end,
+        getFuelLimit = function() return 100000 end
+    }
+    local env = {
+        turtle = mockTurtle,
+        peripheral = peripheralMock,
+        gps = {locate = function() return x,y,z end},
+        os = {getComputerLabel = function() return "HIVE-TEST" end},
+        rednet = {open = function() end, broadcast = function(data) message = data end},
+        term = {setCursorPos=function()end,clearLine=function()end,getSize=function()return 39,13 end,write=function()end},
+        print = function() end,
+        parallel = {waitForAll=function(telemetry, mine) mine(); telemetry() end},
+        sleep = function() error(sentinel) end
+    }
+    ok, err = run("drone/startup.lua", env, "mine", tostring(length), targetY and tostring(targetY))
+    assert(not ok and err == sentinel, tostring(err))
+    assert(x == 0 and y == 77 and z == 0 and heading == 0, "Failed to return to launch")
+    return message, moves, dug
+end
+local world = {
+    ["0,77,1"] = {name = "minecraft:stone"},
+    ["1,77,1"] = {name = "minecraft:diamond_ore"},
+    ["2,77,1"] = {name = "example:crystal", tags = {["c:ores/crystal"]=true}},
+    ["0,77,2"] = {name = "minecraft:deepslate"}
+}
+local m, moves, dug = mission(world, 500, 0, 2)
+assert(m.status == "COMPLETE" and m.ore == 2 and m.progress == 2)
+assert(#dug == 4 and moves == 8)
+local protected = {["0,77,1"] = {name="minecraft:chest"}}
+m, moves, dug = mission(protected, 500, 0, 2)
+assert(m.status == "RETURNED" and moves == 0 and #dug == 0 and protected["0,77,1"])
+m, moves = mission({}, 13, 0, 2)
+assert(m.status == "RETURNED" and moves == 0 and m.detail:find("Low fuel"))
+m, moves = mission({}, 500, 15, 2)
+assert(m.status == "RETURNED" and moves == 0 and m.detail:find("Inventory"))
+m, moves = mission({["0,76,0"]={name="minecraft:stone"}}, 500, 0, 1, 76)
+assert(m.status == "COMPLETE" and m.progress == 1 and moves == 4)
+m, moves = mission({}, 16, 0, 8)
+assert(m.status == "RETURNED" and moves == 4 and m.fuel == 12)
+print("HIVE smoke and simulated mining tests passed")
