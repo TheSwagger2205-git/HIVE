@@ -70,13 +70,14 @@ ok, err = run("controller/startup.lua", {
             if events==1 then return "rednet_message",42,packet,"HIVE.telemetry.v1" end
             if events==2 then return "rednet_message",9,{type="zone",zone={name="MINE-01",minY=57,maxY=63}},"HIVE.mine.v1" end
             if events==3 then return "monitor_touch","left",31,14 end -- shaft +5
-            if events==4 then return "monitor_touch","left",1,15 end -- deploy
-            if events==5 then return "rednet_message",42,{type="ack",request=commands[1].request,accepted=true,detail="Deploy accepted"},"HIVE.control.v1" end
-            if events==6 then packet.busy=true;packet.status="MINING";return "rednet_message",42,packet,"HIVE.telemetry.v1" end
-            if events==7 then return "monitor_touch","left",12,15 end -- pause
-            if events==8 then return "monitor_touch","left",22,15 end -- resume
-            if events==9 then return "monitor_touch","left",12,16 end -- recall all
-            if events==10 then tick=16;return "timer",1 end
+            if events==4 then return "monitor_touch","left",26,16 end -- EXP toggle
+            if events==5 then return "monitor_touch","left",1,15 end -- deploy
+            if events==6 then return "rednet_message",42,{type="ack",request=commands[1].request,accepted=true,detail="Deploy accepted"},"HIVE.control.v1" end
+            if events==7 then packet.busy=true;packet.status="MINING";return "rednet_message",42,packet,"HIVE.telemetry.v1" end
+            if events==8 then return "monitor_touch","left",12,15 end -- pause
+            if events==9 then return "monitor_touch","left",22,15 end -- resume
+            if events==10 then return "monitor_touch","left",12,16 end -- recall all
+            if events==11 then tick=16;return "timer",1 end
             error(sentinel)
         end
     },
@@ -96,7 +97,7 @@ assert(frameContains(frames[1],"Waiting for drones"))
 assert(frameContains(frames[2],"HIVE-001 | IDLE"))
 assert(frameContains(frames[2],"Fuel: 500 | Slots: 1/16"))
 assert(frameContains(frames[3],"Mine: MINE-01"))
-assert(#commands==4 and commands[1].action=="DEPLOY" and commands[1].job.shaft==6 and commands[1].job.y==60)
+assert(#commands==4 and commands[1].action=="DEPLOY" and commands[1].job.shaft==6 and commands[1].job.y==60 and commands[1].job.expand==true)
 assert(commands[2].action=="PAUSE" and commands[3].action=="RESUME" and commands[4].action=="RECALL")
 assert(frameContains(frames[#frames],"HIVE-001 | OFFLINE"))
 
@@ -366,6 +367,7 @@ local function autoTest(options)
     local acks,remotePaused={},false
     local zone={name="MINE-01",minX=-3,maxX=3,minY=76,maxY=78,minZ=3,maxZ=6}
     local mineY=77
+    local unloadedAt=options.expand and 23 or (options.unloaded and 5 or nil)
     if options.offset then zone.minZ,zone.maxZ,zone.minY,zone.maxY,mineY=7,10,74,76,75 end
     local function key(a,b,c)return a..","..b..","..c end
     world["0,78,0"]={name="minecraft:chest"}
@@ -378,6 +380,15 @@ local function autoTest(options)
     local edgeStone=key(0,mineY,zone.maxZ+1)
     world[edgeOre]={name="minecraft:diamond_ore"}
     world[edgeStone]={name="minecraft:stone"}
+    if options.premined then
+        for a=-3,3 do world[key(a,mineY,3)]=nil end
+        for _,a in ipairs({-3,0,3}) do for c=3,6 do world[key(a,mineY,c)]=nil end end
+        world[edgeOre]=nil
+    end
+    if options.expand then
+        for a=-3,3 do for c=7,22 do world[key(a,mineY,c)]={name="minecraft:stone"} end end
+        world[key(4,mineY,8)]={name="minecraft:stone"} -- outside the expansion width
+    end
     if options.longVein then
         for a=5,33 do world[key(a,mineY,zone.minZ+1)]={name="minecraft:diamond_ore"} end
     end
@@ -392,7 +403,7 @@ local function autoTest(options)
     end
     local function inspect(dir)
         local a,b,c=nextPos(dir)
-        if options.unloaded and c>=5 then return false,"No block to inspect" end
+        if unloadedAt and c>=unloadedAt then return false,"No block to inspect" end
         local block=world[key(a,b,c)]
         return block~=nil,block
     end
@@ -404,6 +415,9 @@ local function autoTest(options)
         local inside=a>=zone.minX and a<=zone.maxX and b>=zone.minY and b<=zone.maxY
             and c>=zone.minZ and c<=zone.maxZ
         assert(inside or world[k].name:match("_ore$"),"Dug non-ore outside authorized zone")
+        if options.expand and not world[k].name:match("_ore$") then
+            assert(a>=-3 and a<=3 and b>=76 and b<=78 and c>=3,"Expansion changed width or near face")
+        end
         for slot=1,16 do
             if not cargo[slot] then cargo[slot]=world[k].name;world[k]=nil;dug=dug+1;return true end
         end
@@ -411,7 +425,7 @@ local function autoTest(options)
     end
     local function move(dir)
         local a,b,c=nextPos(dir)
-        if options.unloaded and c>=5 then return false,"Cannot leave loaded world" end
+        if unloadedAt and c>=unloadedAt then return false,"Cannot leave loaded world" end
         if fuel<=0 or inspect(dir) then return false,"Blocked or no fuel" end
         x,y,z=a,b,c;fuel=fuel-1;moves=moves+1
         if options.remote then coroutine.yield("move") end
@@ -515,11 +529,14 @@ local function autoTest(options)
         end
         ok,err=run("drone/startup.lua",env)
     else
-        ok,err=run("drone/startup.lua",env,"auto","MINE-01",tostring(mineY),options.offset and tostring(options.offset))
+        ok,err=run("drone/startup.lua",env,"auto","MINE-01",tostring(mineY),options.offset and tostring(options.offset) or "1",options.expand and "expand" or nil)
     end
     assert(not ok and err==sentinel,tostring(err))
     assert(atDock() and heading==0,"Auto did not return to home")
-    assert(world[edgeStone],"Non-ore boundary block removed")
+    if options.expand then
+        assert(not world[edgeStone],"Authorized forward section was not mined")
+        assert(world[key(4,mineY,8)],"Expansion removed outside-width block")
+    else assert(world[edgeStone],"Non-ore boundary block removed") end
     if packet.status=="ZONE_DONE" and dug>0 then assert(not world[edgeOre],"Connected boundary ore was missed") end
     if options.offset then assert(world["0,76,1"],"Old shaft route was excavated") end
     return packet,dug,moves,disk,serialized,unloaded,waiting
@@ -546,6 +563,14 @@ auto,dug,moves=autoTest({unloaded=true})
 assert(auto.status=="OUT_OF_BOUNDS" and auto.detail:find("chunk 0,0",1,true),"Unloaded chunk was not reported")
 auto,dug,moves=autoTest({remote=true})
 assert(auto.status=="RECALLED" and dug>0 and auto.busy==false,"Remote recall did not end mission")
+auto,dug,moves,disk,serialized=autoTest({expand=true})
+assert(auto.status=="OUT_OF_BOUNDS" and auto.segment==2 and dug>48,"Expansion did not extend and stop at unloaded chunk")
+local checkpoint=serialized[tonumber(disk["/hive/auto-progress.dat"])]
+assert(checkpoint.segment==1 and checkpoint.nextLane==4,"Completed expansion checkpoint was not saved")
+auto,dug,moves,disk,serialized=autoTest()
+assert(auto.status=="ZONE_DONE")
+auto,dug,moves,disk,serialized=autoTest({expand=true,premined=true,disk=disk,serialized=serialized})
+assert(auto.status=="OUT_OF_BOUNDS" and auto.segment==2 and dug==48,"Migration did not start at the next section")
 -- Validate mine registry response and normalized corners.
 local sent
 ok,err=run("mine/startup.lua",{

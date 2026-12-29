@@ -1,4 +1,4 @@
--- HIVE v0.5.0 headquarters: touchscreen fleet control.
+-- HIVE v0.5.1 headquarters: touchscreen fleet control.
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
 local monitor = peripheral.find("monitor")
 assert(modem, "No wireless modem attached.")
@@ -41,6 +41,8 @@ local function receive(id, message)
         lane = number(message.lane) and math.max(0,math.floor(message.lane)) or 0,
         lanes = number(message.lanes) and math.max(0,math.floor(message.lanes)) or 0,
         mine = type(message.mine) == "string" and clean(message.mine):sub(1,32) or nil,
+        segment = number(message.segment) and math.max(0,math.floor(message.segment)) or 0,
+        expanding = message.expanding == true,
         docks = number(message.docks) and math.max(0, math.floor(message.docks)) or 0,
         detail = type(message.detail) == "string" and clean(message.detail):sub(1, 64) or "",
         remote = message.remote == true and message.hq == hqID,
@@ -85,9 +87,10 @@ end
 local function assignment(id)
     local a=assignments[id]
     if type(a)~="table" then
-        a={shaft=1,y=60}
+        a={shaft=1,y=60,expand=false}
         assignments[id]=a
     end
+    a.expand=a.expand==true
     if not number(a.shaft) or a.shaft%1~=0 or a.shaft<1 or a.shaft>512 then a.shaft=1 end
     local names=mineNames()
     if type(a.mine)~="string" and #names>0 then
@@ -129,7 +132,7 @@ local function command(id,action)
         local a=assignment(id)
         local m=mines[a.mine]
         if not m or os.clock()-m.seen>=timeout then feedback="Select an online mine";return end
-        job={mine=a.mine,y=a.y,shaft=a.shaft}
+        job={mine=a.mine,y=a.y,shaft=a.shaft,expand=a.expand}
     end
     serial=serial+1
     local req=tostring(hqID)..":"..serial
@@ -147,7 +150,7 @@ local function receiveAck(id,msg)
 end
 local function statusColor(d)
     if not isLive(d) then return colors.red end
-    if d.status=="OUT_OF_BOUNDS" or d.status=="BLOCKED" or d.status=="DOCK_ERROR" or d.status=="RECOVERY" or d.status=="ZONE_ERROR" then return colors.red end
+    if d.status=="OUT_OF_BOUNDS" or d.status=="BLOCKED" or d.status=="DOCK_ERROR" or d.status=="RECOVERY" or d.status=="ZONE_ERROR" or d.status=="RANGE_LIMIT" then return colors.red end
     if d.status=="WAIT_GPS" or d.status=="WAIT_MINE" or d.status=="PAUSED" then return colors.yellow end
     return colors.lime
 end
@@ -172,7 +175,7 @@ local function draw()
     for id,d in pairs(drones) do ids[#ids+1]=id;if isLive(d) then online=online+1 end end
     table.sort(ids)
     at(1,1,"HIVE | FLEET CONTROL",colors.lime)
-    at(2,1,"Online: "..online.."/"..#ids.." | v0.5.0")
+    at(2,1,"Online: "..online.."/"..#ids.." | v0.5.1")
     if #ids==0 then at(4,1,"Waiting for drones...",colors.gray);return end
     if width<36 or height<15 then
         at(4,1,"Use a larger advanced monitor",colors.yellow)
@@ -199,7 +202,7 @@ local function draw()
     at(footer,1,d.name.." | "..(isLive(d) and d.status or "OFFLINE"),statusColor(d))
     at(footer+1,1,"Fuel: "..tostring(d.fuel).." | Slots: "..d.occupied.."/16")
     at(footer+2,1,"XYZ: "..d.position)
-    at(footer+3,1,"Ore: "..d.ore.." | L: "..d.lane.."/"..d.lanes.." | T: "..d.progress.."/"..d.length.." | D: "..d.docks)
+    at(footer+3,1,"S:"..(d.segment+1).." L:"..d.lane.."/"..d.lanes.." T:"..d.progress.."/"..d.length.." Ore:"..d.ore.." D:"..d.docks)
     at(footer+4,1,"Mine: "..(a.mine or "None"):sub(1,width-14))
     button(footer+4,width-6,"MINE>",function()nextMine(selected)end)
     at(footer+5,1,"Y: "..a.y)
@@ -223,6 +226,10 @@ local function draw()
         end
         feedback="Recall requested for "..count.." active drones"
     end,colors.orange)
+    button(footer+8,26,a.expand and "EXP:ON" or "EXP:OFF",function()
+        a.expand=not a.expand;persist()
+        feedback=a.expand and "Expansion ON: forward corridor authorized" or "Expansion OFF: fixed mine bounds"
+    end,a.expand and colors.lime or colors.gray)
     at(footer+9,1,d.detail~="" and d.detail or ("ID: "..selected),colors.lightGray)
     at(footer+10,1,feedback,colors.yellow)
 end

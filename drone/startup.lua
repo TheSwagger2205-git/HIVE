@@ -1,4 +1,4 @@
--- HIVE v0.5.0: bounded strip mining + face-connected vein following.
+-- HIVE v0.5.1: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -11,7 +11,8 @@ if not name then
     os.setComputerLabel(name)
 end
 
-local mode, lengthArg, depthArg, shaftArg = ...
+local mode, lengthArg, depthArg, shaftArg, expandArg = ...
+local autoExpand = expandArg == "expand"
 local shaftOffset = tonumber(shaftArg) or 1
 local length, targetY = tonumber(lengthArg), tonumber(depthArg)
 local autoMode = mode == "auto"
@@ -25,7 +26,7 @@ local autoPath = "/hive/auto-progress.dat"
 local homePath = "/hive/home.dat"
 local protocol = "HIVE.telemetry.v1"
 local state = {status = "IDLE", detail = "Awaiting mission", ore = 0, blocks = 0,
-    progress = 0, length = 0, docks = 0, lane = 0, lanes = 0, mine = nil}
+    progress = 0, length = 0, docks = 0, lane = 0, lanes = 0, segment = 0, mine = nil}
 local function round(n) return math.floor(n + 0.5) end
 local function slots()
     local occupied = 0
@@ -54,6 +55,7 @@ local function telemetry()
             ore = state.ore, blocks = state.blocks,
             progress = state.progress, length = state.length, docks = state.docks,
             mine = state.mine, lane = state.lane, lanes = state.lanes,
+            segment = state.segment or 0, expanding = autoExpand,
             remote = hqID ~= nil, hq = hqID, busy = jobRunning == true
         }, protocol)
         local pos = x and string.format("%d, %d, %d", x, y, z) or "GPS unavailable"
@@ -409,7 +411,7 @@ local function serviceDock()
         local attempts = 0
         while turtle.getFuelLevel() < fuelGoal do
             attempts = attempts + 1
-            if attempts > 128 then
+            if attempts > 2048 then
                 dockFailure = "Fuel attempt limit reached"
                 return false, dockFailure
             end
@@ -773,25 +775,17 @@ local function autoMine()
     for v=vMin,vMax,3 do lanes[#lanes+1]=v end
     if lanes[#lanes]~=vMax then lanes[#lanes+1]=vMax end
     state.lanes=#lanes
-    state.length=uMax-uMin+1
-    local required=2*(uMax-hu+math.abs(home.y-targetY)+(vMax-vMin)+initialVeinAllowance)+margin+2
-    local limit=turtle.getFuelLimit()
-    if limit~="unlimited" and limit<required then
-        state.status,state.detail="ZONE_ERROR","Mine exceeds return fuel capacity";return
-    end
-    fuelGoal=math.max(512,required)
-    if limit~="unlimited" then fuelGoal=math.min(fuelGoal,limit) end
-    if turtle.getFuelLevel()~="unlimited" and turtle.getFuelLevel()<fuelGoal then
-        ok,err=serviceDock()
-        if not ok then state.status,state.detail="DOCK_ERROR",err;return end
-    end
+    local originalMax=uMax
+    local sectionSize=16
     local key=table.concat({"ore-v2",zone.name,targetY,zone.minX,zone.minY,zone.minZ,zone.maxX,zone.maxY,zone.maxZ,home.x,home.y,home.z,fx,fz},":")
     local saved=readData(autoPath)
-    local nextLane=1
+    local nextLane,segment=1,0
     if saved and saved.key==key then
         assert(type(saved.nextLane)=="number" and saved.nextLane%1==0 and saved.nextLane>=1
             and saved.nextLane<=#lanes+1,"Invalid lane checkpoint")
         nextLane=saved.nextLane
+        segment=saved.segment or 0
+        assert(type(segment)=="number" and segment%1==0 and segment>=0 and segment<2000000,"Invalid section checkpoint")
     end
 
     local function transit(dir)
@@ -799,7 +793,7 @@ local function autoMine()
         if not readyNow then return false,why end
         return clearMove(dir)
     end
-    local function doLane(v)
+    local function doLane(v,sectionStart,sectionEnd)
         state.status,state.detail="DEPLOYING","Clear corridor to mine"
         local yes,why
         for _=1,shaftOffset do
@@ -824,10 +818,23 @@ local function autoMine()
             yes,why=step(lateral,false)
             if not yes then return false,why end
         end
-        state.progress=1
-        yes,why=scan()
-        if not yes then return false,why end
-        for n=2,state.length do
+        local first=1
+        if sectionStart==uMin then
+            state.progress=1
+            yes,why=scan()
+            if not yes then return false,why end
+            first=2
+        else
+            -- All earlier sections were checkpointed. Travel through their
+            -- existing lane without re-excavation or repeated vein scans.
+            state.status,state.detail="DEPLOYING","Travelling to section "..(segment+1)
+            for _=1,sectionStart-uMin-1 do
+                yes,why=transit(0)
+                if not yes then return false,why end
+            end
+        end
+        state.status,state.detail="MINING","Excavating section "..(segment+1)
+        for n=first,sectionEnd-sectionStart+1 do
             yes,why=step(0,false)
             if not yes then return false,why end
             state.progress=n
@@ -836,21 +843,69 @@ local function autoMine()
         end
         return true
     end
-    for lane=nextLane,#lanes do
-        state.lane,state.progress=lane,0
-        serviceBaseline=state.docks
-        ok,err=doLane(lanes[lane])
-        if not finishReturn(not ok and (err or "Lane failed") or nil) then return end
-        -- Save progress only after verified return and successful cargo service.
-        saveData(autoPath,{key=key,nextLane=lane+1})
+
+    while true do
         if recallRequested then
             state.status,state.detail="RECALLED","Docked; awaiting deployment"
             saveData(activePath,{active=false})
             return
         end
+        -- Fixed mode never expands even when a previous expandable job saved
+        -- an advanced section checkpoint.
+        if not autoExpand and (segment>0 or nextLane>#lanes) then
+            state.status,state.detail="ZONE_DONE","All registered lanes complete"
+            saveData(activePath,{active=false})
+            return
+        end
+        if nextLane>#lanes then segment=segment+1;nextLane=1 end
+        local sectionStart=segment==0 and uMin or originalMax+(segment-1)*sectionSize+1
+        local sectionEnd=originalMax+segment*sectionSize
+        state.segment,state.length,state.progress=segment,sectionEnd-sectionStart+1,0
+        if sectionEnd>29999999 then
+            state.status,state.detail="RANGE_LIMIT","World coordinate limit reached"
+            saveData(activePath,{active=false})
+            return
+        end
+        local required=2*(sectionEnd-hu+math.abs(home.y-targetY)+(vMax-vMin)+initialVeinAllowance)+margin+2
+        local limit=turtle.getFuelLimit()
+        if limit~="unlimited" and limit<required then
+            state.status,state.detail="RANGE_LIMIT","Maximum safe return distance reached"
+            saveData(activePath,{active=false})
+            return
+        end
+        fuelGoal=math.max(fuelGoal,512,required)
+        if limit~="unlimited" then fuelGoal=math.min(fuelGoal,limit) end
+        serviceBaseline=state.docks
+        if turtle.getFuelLevel()~="unlimited" and turtle.getFuelLevel()<fuelGoal then
+            ok,err=serviceDock()
+            if not ok then state.status,state.detail="DOCK_ERROR",err;return end
+        end
+        -- Extend only the face pointing away from the verified dock heading.
+        -- Width, Y limits and the near face never change.
+        if fx==1 then zone.maxX=sectionEnd
+        elseif fx==-1 then zone.minX=-sectionEnd
+        elseif fz==1 then zone.maxZ=sectionEnd
+        else zone.minZ=-sectionEnd end
+        for lane=nextLane,#lanes do
+            state.lane,state.progress=lane,0
+            serviceBaseline=state.docks
+            ok,err=doLane(lanes[lane],sectionStart,sectionEnd)
+            if not finishReturn(not ok and (err or "Lane failed") or nil) then return end
+            -- Commit a lane only after verified docking and cargo service.
+            saveData(autoPath,{key=key,segment=segment,nextLane=lane+1})
+            if recallRequested then
+                state.status,state.detail="RECALLED","Docked; awaiting deployment"
+                saveData(activePath,{active=false})
+                return
+            end
+        end
+        nextLane=#lanes+1
+        if not autoExpand then
+            state.status,state.detail="ZONE_DONE","All registered lanes complete"
+            saveData(activePath,{active=false})
+            return
+        end
     end
-    state.status,state.detail="ZONE_DONE","All lanes complete; expand or assign new mine"
-    saveData(activePath,{active=false})
 end
 
 local function launchAuto()
@@ -898,15 +953,17 @@ local function validJob(job)
         and job.mine:match("^[%w_-]+$") and type(job.y)=="number"
         and job.y%1==0 and job.y>=-64 and job.y<=319
         and type(job.shaft)=="number" and job.shaft%1==0 and job.shaft>=1 and job.shaft<=512
+        and (job.expand==nil or type(job.expand)=="boolean")
 end
 local function runJob(job)
     autoMode,dockMode,jobRunning=true,true,true
     lengthArg,targetY,shaftOffset=job.mine,job.y,job.shaft
+    autoExpand=job.expand==true
     tracked,initialForward,zone,gpsMismatch,dockFailure=nil,nil,nil,nil,nil
     heading,trail,fuelGoal,serviceBaseline=0,{},512,0
     gpsKnown=true
     state={status="STARTING",detail="Preparing mission",ore=0,blocks=0,progress=0,length=0,
-        docks=0,lane=0,lanes=0,mine=job.mine}
+        docks=0,lane=0,lanes=0,segment=0,mine=job.mine}
     local ok,err=pcall(launchAuto)
     if not ok then state.status,state.detail="RECOVERY",tostring(err) end
     autoMode,dockMode,jobRunning=false,false,false
@@ -964,12 +1021,12 @@ local function jobLoop()
     end
 end
 
-print("HIVE v0.5.0 | " .. name)
+print("HIVE v0.5.1 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")
     print("Dock: /hive/drone.lua dock LENGTH [Y]")
-    print("Auto: /hive/drone.lua auto MINE Y [SHAFT_OFFSET]")
+    print("Auto: /hive/drone.lua auto MINE Y [SHAFT_OFFSET] [expand]")
     -- First boot at a complete docking bay registers its GPS position without moving.
     if fs and textutils and turtle.inspectUp and turtle.inspectDown then
         local savedHome=registerHome()
@@ -999,6 +1056,7 @@ elseif autoMode then
     assert(lengthArg and lengthArg:match("^[%w_-]+$") and #lengthArg<=32,
         "Usage: /hive/drone.lua auto MINE Y")
     assert(targetY and targetY%1==0 and targetY>=-64 and targetY<=319,"Specify integer mining Y")
+    assert(not expandArg or expandArg=="expand","Optional final argument must be expand")
     assert((not shaftArg or tonumber(shaftArg)) and shaftOffset%1==0 and shaftOffset>=1 and shaftOffset<=512,
         "Shaft offset must be an integer from 1 to 512")
     jobRunning=true

@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.5.0 — touchscreen fleet management
+## Current version: v0.5.1 — touchscreen fleet management
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -133,7 +133,7 @@ Each mine has a stationary computer with an Ender Modem. The computer advertises
 wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.lua mine MINE-01 96 55 110 104 65 124
 ```
 
-These are EXAMPLE coordinates, not your actual world. Set X/Y/Z corners to the exact area authorized for excavation; don't include any base or structures. Mine sides are capped at 256 horizontal blocks per axis per registry; Y can be -64 through 319. Host configurations are snapshots at mission launch. Reinstall the registry with new bounds and restart the drone mission from its dock to expand a mine; changed bounds begin a fresh lane plan, so previously cleared tunnels may be revisited.
+These are EXAMPLE coordinates, not your actual world. Set X/Y/Z corners to the exact area authorized for excavation; don't include any base or structures. Initial mine sides are capped at 256 horizontal blocks per axis per registry; Y can be -64 through 319. Host configurations are snapshots at mission launch. Reinstall the registry with new bounds and restart the drone mission from its dock to expand a mine; changed bounds begin a fresh lane plan, so previously cleared tunnels may be revisited.
 
 ### Safe transit example
 
@@ -183,6 +183,7 @@ Use a 3×2 (or larger) advanced monitor; the interface needs at least 36×15 cha
 - **MINE>** cycles through online mine registries.
 - **Y ±** sets the mining level inside the selected mine's Y bounds.
 - **Shaft ±** sets the number of clear forward blocks between dock and shaft (default 1).
+- **EXP:ON/OFF** chooses forward-only expansion versus fixed mine boundaries. Default is OFF.
 - **DEPLOY** starts the continuous lane mission from its registered dock; assignment settings are saved on HQ.
 - **PAUSE** stops new outbound movements and digs at a safe checkpoint; it does not interrupt an active turtle operation or the safe return path.
 - **RESUME** continues a paused active mission.
@@ -191,7 +192,7 @@ Use a 3×2 (or larger) advanced monitor; the interface needs at least 36×15 cha
 
 The HQ shows command acknowledgements. Acknowledgement means the drone accepted the request, not that it has finished acting. If GPS is lost while the turtle is mining, recall may wait for a verified GPS fix before it can continue safely. If movement is blocked, the status reports the issue; recover manually if necessary. After an interrupted or recalled lane, re-deploying the same mine/level retries the unfinished lane from the beginning and skips completed checkpoints for the most recent matching assignment (changing mine or level begins a new checkpoint plan).
 
-Mine bounds still limit ordinary excavation. The drone repeats lanes and docking cycles without further input until recalled, blocked, or the configured mine is exhausted. It stays docked rather than excavating arbitrary new territory; automatic zone expansion is planned. Use one drone per mine/level with separate corridors until collision avoidance is implemented.
+Mine bounds limit ordinary excavation by default. Enable **EXP:ON** on the monitor (before DEPLOY) to explicitly authorize forward-only expansion. The drone completes the original zone, then extends its far face in 16-block sections while retaining the original width, Y bounds and near face. It completes all lanes in each section, reuses cleared lanes for transit, and saves each completed lane/section at the dock. An existing v0.5.0 completed-zone checkpoint automatically becomes the starting point for the first new section. It continues until recalled, obstructed, out of loaded chunks, or beyond safe fuel range. An incomplete lane is retried on the next deployment. Only authorize expansion if the entire forward corridor is free of structures you want to preserve; ordinary blocks in future sections are authorized for excavation. Expansion does not force-load chunks or avoid buildings within the approved corridor. Turn EXP:OFF before deployment to restrict mining to the original registered bounds. Use one drone per mine/level with separate corridors until collision avoidance is implemented.
 
 **Network safety:** Pairing is trust-on-first-use with an HQ computer ID, not cryptographic authentication. Rednet packets can be spoofed. Use HIVE only in a trusted world/network. To move a safely docked drone to another HQ, stop it and intentionally delete `/hive/hq.dat` and `/hive/hq.dat.bak`, then boot it with the intended HQ online. Never delete its home or recovery files while it is away.
 
@@ -235,3 +236,5 @@ Run `lua tests/smoke.lua` locally with Lua 5.2+ (or `texlua tests/smoke.lua`). T
 - [Startup programs](https://tweaked.cc/guide/startup.html)
 
 The swarm must grow.
+
+To launch expandable mode directly instead of from the monitor, use `/hive/drone.lua auto MINE-01 60 6 expand` (replace mine, Y and shaft distance for your dock). The expansion direction is always the stored dock heading; it cannot turn toward the base.

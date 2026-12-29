@@ -7,7 +7,7 @@
 | 0.3 | Docking, unloading, refuelling, return fuel reserve, resume same mission | Verified in creative world |
 | 0.4 | Dedicated mine registries, GPS mining bounds, continuous lanes, saved dock and checkpoints | Implemented; Minecraft testing pending; mid-lane restart requires manual recovery |
 | 0.5 | Touchscreen fleet assignments, deployment, pause/resume and recall | Implemented; Minecraft testing pending |
-| Later | Collision avoidance, authenticated commands, automatic zone expansion, persistent mid-lane recovery | Planned |
+| Later | Collision avoidance, authenticated commands, persistent mid-lane recovery | Planned |
 | 1.0 | Reliable autonomous mining operations | Planned |
 
 ## Design goals
@@ -101,3 +101,10 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 - Cooperative command checks preserve fuel, GPS, obstacle and breadcrumb safety. No hard termination underground.
 - Mine registries respond to discovery requests. Completed-lane checkpoints remain valid across remote deployments.
 - Automatic zone expansion, collision avoidance and full mid-motion restart recovery remain future work.
+
+### v0.5.1 – Expanding mine sections
+
+- Opt-in EXP:ON authorizes 16-block forward extensions, keeping width, Y limits and near face unchanged.
+- Completed initial lanes migrate without restarting them. Persist section/lane checkpoints after verified docking; reuse earlier cleared lane segments as transit.
+- Recalculate safe round-trip fuel target for growing distance. Stop on recall, range limit, unavailable route or unloaded chunks.
+- This is not a map-aware building protection system beyond the declared fixed width/Y corridor. Users must reserve that entire expansion corridor.
