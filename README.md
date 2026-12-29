@@ -4,7 +4,7 @@
 
 HIVE is a CC: Tweaked project for an autonomous mining turtle fleet, developed in the Aero SMP 2 modpack.
 
-## Current version: v0.7.1 — shared entrances, self-excavating shafts and bedrock quarry
+## Current version: v0.7.2 — shared entrances, self-excavating shafts and bedrock quarry
 
 - Four-host GPS network
 - Wireless drone registration by computer ID
@@ -62,11 +62,10 @@ wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.
 On your Advanced Mining Turtle equipped with an Ender Modem:
 
 ```sh
-label set HIVE-001
 wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.lua drone
 ```
 
-Use a unique label per turtle. Without a label, HIVE generates one from the computer ID. Headquarters should display the drone within a few seconds.
+No manual label is needed. Once paired, HQ assigns DRONE-01, DRONE-02, etc., in registration order. A provisional HIVE-ID label may appear before pairing. Headquarters should display the drone within a few seconds.
 
 ### First mining mission
 
@@ -286,3 +285,25 @@ Update HQ and drones together. Leave any old mine registry running until its bou
 - Recall active drones and wait for them to reach the dock before changing their assignments. Active missions keep their original boundary snapshots; changed boundaries reset their lane/layer plan at the next launch.
 - GPS hosts still need to run. The horizontal approach and any upward transit must be clear, and both the designated downward shaft and zone must be away from structures. The editor does not automatically verify terrain or chunk loading.
 - HQ persists the definitions in `/hive/mines.dat`. Mines are available immediately after an HQ restart.
+
+## Smart device labels (v0.7.2)
+
+HQ assigns stable, sequential names by computer ID, not docking position: DRONE-01, GPS-01, MINE-01, etc. The single HQ labels itself HQ-01. Allocations persist in `/hive/names.dat`, including offline devices. Existing explicit mine names continue to work and are reserved when discovered. Update existing devices first if migrating an established fleet. Old drone labels are replaced by their allocated sequential DRONE label once paired.
+
+New HQ-managed mines created with **NEW** already receive the next MINE number. For a new physical mine registry, the equivalent optional auto-name command is:
+
+```sh
+wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.lua mine auto 713 -64 -4916 719 63 -4901
+```
+
+A GPS host registers in the background without interrupting the GPS service. Reinstall GPS hosts one at a time using their own exact coordinates. GPS can operate before HQ is online; its provisional label is replaced after registration. Keep the configured GPS coordinates unchanged.
+
+## Unknown block decisions (v0.7.2)
+
+Known ores, natural vanilla stone and Create raw stone (including limestone, scoria, asurine, crimsite, ochrum and veridium) are accepted automatically. Unfamiliar blocks inside a paired drone's authorized excavation now report WAIT_BLOCK. Select that drone on HQ:
+
+- **ALLOW:** save the exact namespaced block ID as allowed for every paired drone; continue the interrupted mining step.
+- **BLOCK:** save the ID as denied for the fleet and return safely to the dock.
+- **RECALL:** return without saving a block decision.
+
+HQ stores decisions in `/hive/blocks.dat`. Drones cache decisions only for the current mission and recheck the HQ policy on subsequent missions. Only approve natural or otherwise intentionally excavatable blocks: approval applies to any block with that ID inside authorized excavation. Bedrock, detected liquids, vanilla storage containers and CC:Tweaked computers/turtles remain non-overridable. Ordinary horizontal transit and return paths remain dig-free. Legacy unpaired missions retain the conservative default behavior. A policy editor to remove saved decisions and safe detour planning are future features.

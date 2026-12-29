@@ -1,4 +1,4 @@
--- HIVE v0.7.1 headquarters: touchscreen fleet control.
+-- HIVE v0.7.2 headquarters: touchscreen fleet control.
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
 local monitor = peripheral.find("monitor")
 assert(modem, "No wireless modem attached.")
@@ -7,7 +7,10 @@ rednet.open(peripheral.getName(modem))
 monitor.setTextScale(0.5)
 local controlProtocol,mineProtocol="HIVE.control.v1","HIVE.mine.v1"
 local entryProtocol="HIVE.entry.v1"
+local identityProtocol="HIVE.identity.v1"
+local blockProtocol="HIVE.block.v1"
 local hqID=os.getComputerID()
+if os.setComputerLabel then os.setComputerLabel("HQ-01") end
 rednet.host(controlProtocol,"HIVE-HQ")
 
 local protocol = "HIVE.telemetry.v1"
@@ -50,6 +53,7 @@ local function receive(id, message)
         layers = number(message.layers) and math.max(0,math.floor(message.layers)) or 0,
         docks = number(message.docks) and math.max(0, math.floor(message.docks)) or 0,
         detail = type(message.detail) == "string" and clean(message.detail):sub(1, 64) or "",
+        blockedBlock=type(message.blockedBlock)=="string" and #message.blockedBlock<=128 and message.blockedBlock:match("^[%w_%.%-]+:[%w_%.%/%-]+$") and message.blockedBlock or nil,
         remote = message.remote == true and message.hq == hqID,
         busy = message.busy == true,
         seen = os.clock()
@@ -122,6 +126,107 @@ local function persistMines(data,path)
     end)
     return ok,err
 end
+-- HQ owns stable, per-role name allocations keyed by computer ID. Never reuse
+-- a registered name just because the corresponding computer is offline.
+local namesPath="/hive/names.dat"
+local names={drone={},gps={},mine={},reservedMines={}}
+local namesStorageOK=true
+if fs and textutils then
+    local source=fs.exists(namesPath) and namesPath or (fs.exists(namesPath..".bak") and namesPath..".bak")
+    if source then
+        local f=fs.open(source,"r")
+        if f then
+            local data=textutils.unserialize(f.readAll());f.close()
+            if type(data)=="table" and type(data.drone)=="table" and type(data.gps)=="table" and type(data.mine)=="table" and type(data.reservedMines)=="table" then names=data else namesStorageOK=false end
+        else namesStorageOK=false end
+    end
+end
+local prefixes={drone="DRONE",gps="GPS",mine="MINE"}
+local function nameNumber(role,name)
+    if type(name)~="string" then return nil end
+    local n=tonumber(name:match("^"..prefixes[role].."%-(%d+)$"))
+    if n and n>=1 and n<=999999 then return n end
+end
+local function nextName(role)
+    local greatest=0
+    local function consider(name) greatest=math.max(greatest,nameNumber(role,name) or 0) end
+    for _,name in pairs(names[role]) do consider(name) end
+    if role=="mine" then
+        for name in pairs(localMines) do consider(name) end
+        for name in pairs(mines) do consider(name) end
+        for name in pairs(names.reservedMines) do consider(name) end
+        if dirty and setupName then consider(setupName) end
+    end
+    if greatest>=999999 then return nil end
+    return (prefixes[role].."-%02d"):format(greatest+1)
+end
+local function allocateName(role,id)
+    if not namesStorageOK then return nil end
+    if names[role][id] then return names[role][id] end
+    local name=nextName(role)
+    if not name then return nil end
+    names[role][id]=name
+    if not persistMines(names,namesPath) then names[role][id]=nil;return nil end
+    return name
+end
+local function reserveMineName(id,name)
+    if not namesStorageOK then return end
+    local changed=false
+    if not names.reservedMines[name] then names.reservedMines[name]=true;changed=true end
+    if not names.mine[id] and nameNumber("mine",name) then
+        local taken=false
+        for owner,label in pairs(names.mine) do if owner~=id and label==name then taken=true;break end end
+        if not taken then names.mine[id]=name;changed=true end
+    end
+    if changed and not persistMines(names,namesPath) then namesStorageOK=false end
+end
+local function receiveIdentity(id,msg)
+    if type(msg)~="table" or msg.type~="register" or (msg.role~="gps" and msg.role~="mine") then return end
+    local name=allocateName(msg.role,id)
+    if name then rednet.send(id,{type="identity",role=msg.role,name=name},identityProtocol) end
+end
+local function assignDroneName(id,msg)
+    local d=drones[id]
+    if not d or not d.remote or type(msg)~="table" or msg.smartName~=true then return end
+    local name=allocateName("drone",id)
+    if name and msg.name~=name then rednet.send(id,{type="identity",role="drone",name=name},controlProtocol) end
+end
+local blocksPath="/hive/blocks.dat"
+local blockRules,blockStorageOK={},true
+if fs and textutils then
+    local path=fs.exists(blocksPath) and blocksPath or (fs.exists(blocksPath..".bak") and blocksPath..".bak")
+    if path then
+        local f=fs.open(path,"r")
+        if f then
+            local data=textutils.unserialize(f.readAll());f.close()
+            if type(data)=="table" then blockRules=data else blockStorageOK=false end
+        else blockStorageOK=false end
+    end
+end
+local function replyBlock(id,block,action)
+    rednet.send(id,{type="decision",block=block,action=action},blockProtocol)
+end
+local function receiveBlock(id,msg)
+    if not blockStorageOK or type(msg)~="table" or msg.type~="query" or type(msg.block)~="string" or #msg.block>128 then return end
+    local d=drones[id]
+    if not d or not d.remote then return end
+    local action=blockRules[msg.block]
+    if action=="allow" or action=="block" then replyBlock(id,msg.block,action) end
+end
+local function decideBlock(id,block,action)
+    local d=drones[id]
+    if not d or os.clock()-d.seen>=timeout or not d.remote or d.status~="WAIT_BLOCK" or d.blockedBlock~=block then
+        feedback="Drone is no longer waiting";return
+    end
+    if not blockStorageOK then feedback="Block policy unreadable; recall drone";return end
+    if blockRules[block] then feedback="Decision already saved";return end
+    local updated={};for k,v in pairs(blockRules) do updated[k]=v end
+    updated[block]=action
+    if not persistMines(updated,blocksPath) then feedback="Block decision save failed";return end
+    blockRules=updated
+    replyBlock(id,block,action)
+    feedback=action=="allow" and "Allowed for fleet; continuing" or "Blocked for fleet; returning home"
+end
 -- One owner per shared vertical shaft. Locks do not expire on offline drones:
 -- an unloaded turtle may still be physically blocking the passage.
 local entryPath="/hive/entrances.dat"
@@ -182,6 +287,7 @@ local function receiveMine(id,msg)
     if not number(z.minY) or not number(z.maxY) or z.minY%1~=0 or z.maxY%1~=0
         or z.minY< -64 or z.maxY>319 or z.minY>z.maxY then return end
     local full=validZone(z)
+    if full then reserveMineName(id,z.name) end
     local maxSize=full and math.min(32,z.maxX-z.minX+1,z.maxZ-z.minZ+1) or 32
     mines[z.name]={minY=z.minY,maxY=z.maxY,maxSize=maxSize,id=id,seen=os.clock(),
         zone=full and copyZone(z) or nil}
@@ -316,7 +422,7 @@ local function statusColor(d)
     if not isLive(d) then return colors.red end
     if d.status=="BEDROCK" then return colors.yellow end
     if d.status=="OUT_OF_BOUNDS" or d.status=="BLOCKED" or d.status=="DOCK_ERROR" or d.status=="RECOVERY" or d.status=="ZONE_ERROR" or d.status=="RANGE_LIMIT" then return colors.red end
-    if d.status=="WAIT_ENTRY" or d.status=="WAIT_GPS" or d.status=="WAIT_MINE" or d.status=="PAUSED" then return colors.yellow end
+    if d.status=="WAIT_BLOCK" or d.status=="WAIT_ENTRY" or d.status=="WAIT_GPS" or d.status=="WAIT_MINE" or d.status=="PAUSED" then return colors.yellow end
     return colors.lime
 end
 local function loadDraft(name)
@@ -355,9 +461,10 @@ local function newMine()
         feedback="Register a drone dock first to anchor new coordinates"
         return
     end
-    local index=1
-    while mineRecord(("MINE-%02d"):format(index)) do index=index+1 end
-    setupName=("MINE-%02d"):format(index)
+    if not namesStorageOK then feedback="Name registry unreadable; check HQ storage";return end
+    local name=nextName("mine")
+    if not name then feedback="No unused mine names";return end
+    setupName=name
     -- Same-block draft is intentionally not an automatic excavation zone.
     -- The operator must move the bounds away from the dock and SAVE.
     draft={name=setupName,minX=origin.x,maxX=origin.x,minY=origin.y,maxY=origin.y,minZ=origin.z,maxZ=origin.z}
@@ -524,7 +631,7 @@ local function draw()
     table.sort(ids)
     at(1,1,"HIVE | FLEET CONTROL",colors.lime)
     if width>=36 and height>=15 then button(1,width-6,"MINES",openSetup) end
-    at(2,1,"Online: "..online.."/"..#ids.." | v0.7.1")
+    at(2,1,"Online: "..online.."/"..#ids.." | v0.7.2")
     if #ids==0 then at(4,1,"Waiting for drones...",colors.gray);return end
     if width<36 or height<15 then
         at(4,1,"Use a larger advanced monitor",colors.yellow)
@@ -554,6 +661,19 @@ local function draw()
     at(footer+1,1,"Fuel: "..tostring(d.fuel).." | Slots: "..d.occupied.."/16")
     at(footer+2,1,"XYZ: "..d.position)
     at(footer+3,1,(d.kind=="quarry" and (d.independent and "Column:" or ("Layer:"..(d.segment+1).."/"..d.layers.." Row:")) or ("S:"..(d.segment+1).." L:"))..d.lane.."/"..d.lanes.." T:"..d.progress.."/"..d.length.." Ore:"..d.ore.." D:"..d.docks)
+    if isLive(d) and d.status=="WAIT_BLOCK" and d.blockedBlock then
+        at(footer+4,1,"UNKNOWN BLOCK",colors.yellow)
+        at(footer+5,1,d.blockedBlock,colors.white)
+        local rule=blockRules[d.blockedBlock]
+        if not rule then
+            button(footer+6,1,"ALLOW",function()decideBlock(selected,d.blockedBlock,"allow")end,colors.lime)
+            button(footer+6,12,"BLOCK",function()decideBlock(selected,d.blockedBlock,"block")end,colors.orange)
+        else at(footer+6,1,"Decision: "..rule.."; awaiting drone",colors.gray) end
+        button(footer+7,1,"RECALL",function()command(selected,"RECALL")end,colors.orange)
+        at(footer+8,1,"ALLOW/BLOCK applies to whole fleet",colors.gray)
+        at(height,1,feedback,colors.yellow)
+        return
+    end
     at(footer+4,1,quarry and "Independent quarry" or "Mine: "..(a.mine or "None"):sub(1,math.max(1,width-23)))
     button(footer+4,width-15,quarry and "QUARRY" or "STRIP",function()
         a.kind=quarry and "strip" or "quarry";persist()
@@ -616,7 +736,9 @@ draw()
 while true do
     local event,a,b,c=os.pullEvent()
     if event=="rednet_message" then
-        if c==protocol then receive(a,b)
+        if c==protocol then receive(a,b);assignDroneName(a,b)
+        elseif c==identityProtocol then receiveIdentity(a,b)
+        elseif c==blockProtocol then receiveBlock(a,b)
         elseif c==mineProtocol then receiveMine(a,b)
         elseif c==entryProtocol then receiveEntry(a,b)
         elseif c==controlProtocol then receiveAck(a,b) end

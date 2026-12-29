@@ -60,13 +60,15 @@ local controllerPeripheral = {
 local events,commands = 0,{}
 local zoneReply
 local entryReplies={}
+local identityReplies={}
+local blockReplies={}
 local hqDisk,hqSerialized={},{}
 local function cloneHQ(v)
     if type(v)~="table" then return v end
     local r={};for k,item in pairs(v)do r[k]=cloneHQ(item)end;return r
 end
 packet.remote,packet.hq,packet.busy=true,11,false
-ok, err = run("controller/startup.lua", {
+local hqEnv = {
     peripheral = controllerPeripheral,
     colors = {black = 1, white = 2, lime = 3, gray = 4, red = 5, yellow = 6, lightGray = 7, cyan=8, orange=9},
     os = {
@@ -110,7 +112,19 @@ ok, err = run("controller/startup.lua", {
             if events==34 then return "monitor_touch","left",1,11 end -- refuse save
             if events==35 then return "monitor_touch","left",9,11 end -- cancel
             if events==36 then return "monitor_touch","left",42,1 end -- fleet
-            if events==37 then tick=16;return "timer",1 end
+            if events==37 then return "rednet_message",60,{type="register",role="gps"},"HIVE.identity.v1" end
+            if events==38 then return "rednet_message",61,{type="register",role="gps"},"HIVE.identity.v1" end
+            if events==39 then return "rednet_message",60,{type="register",role="gps"},"HIVE.identity.v1" end
+            if events==40 then return "rednet_message",62,{type="register",role="mine"},"HIVE.identity.v1" end
+            if events==41 then return "rednet_message",62,{type="register",role="mine"},"HIVE.identity.v1" end
+            if events==42 then return "rednet_message",43,packet,"HIVE.telemetry.v1" end
+            if events==43 then packet.status="WAIT_BLOCK";packet.blockedBlock="test:raw_stone";packet.busy=true;return "rednet_message",42,packet,"HIVE.telemetry.v1" end
+            if events==44 then return "monitor_touch","left",1,12 end -- allow unknown block
+            if events==45 then return "rednet_message",43,{type="query",block="test:raw_stone"},"HIVE.block.v1" end
+            if events==46 then packet.blockedBlock="create:mechanical_press";return "rednet_message",42,packet,"HIVE.telemetry.v1" end
+            if events==47 then return "monitor_touch","left",12,12 end -- block
+            if events==48 then packet.status="IDLE";packet.busy=false;packet.blockedBlock=nil;return "rednet_message",42,packet,"HIVE.telemetry.v1" end
+            if events==49 then tick=16;return "timer",1 end
             error(sentinel)
         end
     },
@@ -121,6 +135,8 @@ ok, err = run("controller/startup.lua", {
         broadcast=function(msg,protocol)assert(protocol=="HIVE.mine.v1" and msg.type=="discover")end,
         send=function(id,msg,protocol)
             if protocol=="HIVE.entry.v1" then entryReplies[#entryReplies+1]=msg;return true end
+            if msg.type=="identity" then identityReplies[id]=msg.name;return true end
+            if protocol=="HIVE.block.v1" then blockReplies[#blockReplies+1]=msg;return true end
             assert(id==42)
             if protocol=="HIVE.mine.v1" then zoneReply=msg else assert(protocol=="HIVE.control.v1");commands[#commands+1]=msg end
             return true
@@ -137,7 +153,8 @@ ok, err = run("controller/startup.lua", {
     },
     textutils={serialize=function(v)hqSerialized[#hqSerialized+1]=cloneHQ(v);return tostring(#hqSerialized)end,
         unserialize=function(s)return cloneHQ(hqSerialized[tonumber(s)])end}
-})
+}
+ok,err=run("controller/startup.lua",hqEnv)
 assert(not ok and err==sentinel,tostring(err))
 local function frameContains(frame,value)
     return table.concat(frame,"\n"):find(value,1,true)~=nil
@@ -146,6 +163,13 @@ assert(frameContains(frames[1],"Waiting for drones"))
 assert(frameContains(frames[2],"HIVE-001 | IDLE"))
 assert(frameContains(frames[2],"Fuel: 500 | Slots: 1/16"))
 assert(frameContains(frames[3],"Mine: MINE-01"))
+assert(#blockReplies==3 and blockReplies[1].action=="allow" and blockReplies[2].action=="allow" and blockReplies[3].action=="block")
+local blockMap=hqSerialized[tonumber(hqDisk["/hive/blocks.dat"])]
+assert(blockMap["test:raw_stone"]=="allow" and blockMap["create:mechanical_press"]=="block")
+assert(identityReplies[42]=="DRONE-01" and identityReplies[43]=="DRONE-02")
+assert(identityReplies[60]=="GPS-01" and identityReplies[61]=="GPS-02" and identityReplies[62]=="MINE-02")
+local nameMap=hqSerialized[tonumber(hqDisk["/hive/names.dat"])]
+assert(nameMap.drone[42]=="DRONE-01" and nameMap.drone[43]=="DRONE-02" and nameMap.gps[61]=="GPS-02" and nameMap.mine[62]=="MINE-02")
 assert(#commands==5 and commands[1].action=="DEPLOY" and commands[1].job.shaft==6 and commands[1].job.y==60 and commands[1].job.expand==true)
 assert(commands[2].action=="PAUSE" and commands[3].action=="RESUME" and commands[4].action=="RECALL")
 assert(commands[5].job.kind=="quarry" and commands[5].job.size==12 and commands[5].job.bottom==53 and commands[5].job.independent and commands[5].job.mine==nil and not commands[5].job.expand)
@@ -158,6 +182,20 @@ assert(persistedMine.minY==-64 and persistedMine.entryX==716 and persistedMine.e
 local refused=false
 for _,frame in ipairs(frames) do if frameContains(frame,"Shaft occupied; recall and dock drones first") then refused=true end end
 assert(refused,"Edited a locked shared shaft")
+-- A fresh controller process must restore the same allocations, including
+-- offline physical registry and GPS IDs; new numbers advance monotonically.
+local restartEvents=0
+hqEnv.os.pullEvent=function()
+    restartEvents=restartEvents+1
+    if restartEvents==1 then return "rednet_message",60,{type="register",role="gps"},"HIVE.identity.v1" end
+    if restartEvents==2 then return "rednet_message",63,{type="register",role="gps"},"HIVE.identity.v1" end
+    if restartEvents==3 then return "rednet_message",62,{type="register",role="mine"},"HIVE.identity.v1" end
+    if restartEvents==4 then return "rednet_message",64,{type="register",role="mine"},"HIVE.identity.v1" end
+    error(sentinel)
+end
+ok,err=run("controller/startup.lua",hqEnv)
+assert(not ok and err==sentinel,tostring(err))
+assert(identityReplies[60]=="GPS-01" and identityReplies[63]=="GPS-03" and identityReplies[62]=="MINE-02" and identityReplies[64]=="MINE-03")
 
 local called
 ok, err = run("gps/startup.lua", {
@@ -167,6 +205,16 @@ ok, err = run("gps/startup.lua", {
 }, "710", "77", "-4934")
 assert(ok, tostring(err))
 assert(table.concat(called, " ") == "gps host 710 77 -4934")
+local gpsLabel,hostStarted,registered=nil,false,false
+ok,err=run("gps/startup.lua",{
+    peripheral=peripheralMock,print=function()end,
+    os={getComputerLabel=function()return gpsLabel end,setComputerLabel=function(v)gpsLabel=v end,getComputerID=function()return 60 end,clock=function()return 0 end},
+    shell={run=function(...) hostStarted=true;assert(table.concat({...}," ")=="gps host 710 77 -4934") end},
+    rednet={open=function()end,lookup=function()return 11 end,send=function(id,msg,proto)assert(id==11 and msg.role=="gps" and proto=="HIVE.identity.v1");registered=true end,
+        receive=function()return 11,{type="identity",role="gps",name="GPS-01"} end},
+    parallel={waitForAny=function(host,naming)host();naming()end},sleep=function()error(sentinel)end
+},"710","77","-4934")
+assert(not ok and err==sentinel and hostStarted and registered and gpsLabel=="GPS-01","GPS naming interrupted host")
 
 local disk, dirs = {}, {}
 local function fsOpen(path, mode)
@@ -426,6 +474,7 @@ local function autoTest(options)
     local acks,remotePaused={},false
     local zoneRequestTo=9
     local entryMsg,sharedHeld=nil,false
+    local blockMsg,blockQueries=nil,0
     local zone={name="MINE-01",minX=-3,maxX=3,minY=76,maxY=78,minZ=3,maxZ=6}
     local mineY=77
     local qSize,qTop,qBottom,qStart=2,76,-64,3
@@ -476,8 +525,9 @@ local function autoTest(options)
     if options.longVein then
         for a=5,33 do world[key(a,mineY,zone.minZ+1)]={name="minecraft:diamond_ore"} end
     end
+    if options.remoteBlock then world[key(0,mineY,3)]={name="test:unknown_rock"} end
     if options.shared then
-        world[key(0,76,2)]={name="minecraft:stone"};world[key(0,75,2)]={name=options.shaftBedrock and "minecraft:bedrock" or "minecraft:stone"}
+        world[key(0,76,2)]={name="create:limestone"};world[key(0,75,2)]={name=options.shaftBedrock and "minecraft:bedrock" or options.shaftMachine and "create:mechanical_press" or options.shaftUnknown and "test:raw_stone" or "minecraft:stone"}
         world[key(1,76,2)]={name="minecraft:stone"}
     end
     if options.deepStrip then for b=mineY,homeY-1 do world[key(0,b,1)]={name="minecraft:stone"} end end
@@ -546,13 +596,14 @@ local function autoTest(options)
         if type(v)~="table" then return v end
         local r={};for k,item in pairs(v)do r[k]=clone(item)end;return r
     end
+    local currentLabel="HIVE-AUTO"
     local env={
         turtle=mockTurtle,peripheral=peripheralMock,
         gps={locate=function()
             if (options.loseGPS and z>=3 or options.initialGPS and z==0) and waiting<2 then return nil end
             return x,y,z
         end},
-        os={getComputerLabel=function()return "HIVE-AUTO"end,clock=function()return 0 end,getComputerID=function()return 42 end},
+        os={getComputerLabel=function()return currentLabel end,setComputerLabel=function(label)currentLabel=label end,clock=function()return 0 end,getComputerID=function()return 42 end},
         rednet={
             open=function()end,lookup=function(protocol,name)
                 if protocol=="HIVE.control.v1" then assert(name=="HIVE-HQ");return 11 end
@@ -567,11 +618,15 @@ local function autoTest(options)
                 elseif protocol=="HIVE.entry.v1" then
                     assert(options.shared and id==11)
                     entryMsg=msg;sharedHeld=msg.type=="acquire"
+                elseif protocol=="HIVE.block.v1" then
+                    assert(id==11);blockMsg=msg;blockQueries=blockQueries+1
                 end
             end,
             receive=function(protocol)
                 if protocol=="HIVE.control.v1" then return coroutine.yield("control") end
                 if protocol=="HIVE.entry.v1" then return 11,{type="entry_reply",key=entryMsg.key,token=entryMsg.token,action=entryMsg.type,granted=true} end
+                if protocol=="HIVE.block.v1" and options.remoteBlock then return nil end
+                if protocol=="HIVE.block.v1" then return 11,{type="decision",block=blockMsg.block,action=options.shaftUnknown and "allow" or "block"} end
                 return zoneRequestTo,{type="zone",zone=zone}
             end,
             broadcast=function(data)packet=data end
@@ -606,6 +661,10 @@ local function autoTest(options)
                 return advance(ctrl,sender,{type="command",action=action,request=request,job=mission})
             end
             assert(advance(ctrl)=="control")
+            advance(ctrl,99,{type="identity",role="drone",name="DRONE-99"})
+            assert(currentLabel=="HIVE-AUTO")
+            advance(ctrl,11,{type="identity",role="drone",name="DRONE-01"})
+            assert(currentLabel=="DRONE-01")
             send(99,"DEPLOY","spoof",{mine="MINE-01",y=mineY,shaft=1})
             assert(#acks==0,"Accepted command from unpaired sender")
             send(11,"DEPLOY","start",{mine="MINE-01",y=mineY,shaft=1})
@@ -614,7 +673,11 @@ local function autoTest(options)
             for _=1,1000 do
                 advance(worker)
                 advance(report)
-                if z>=3 and not remotePaused then
+                if options.remoteBlock then
+                    if packet.status=="WAIT_BLOCK" and not recalled then
+                        assert(packet.blockedBlock=="test:unknown_rock");send(11,"RECALL","recall");recalled=true
+                    end
+                elseif z>=3 and not remotePaused then
                     send(11,"PAUSE","pause")
                     local before=moves
                     advance(worker);advance(report)
@@ -639,10 +702,11 @@ local function autoTest(options)
     assert(not ok and err==sentinel,tostring(err))
     assert(atDock() and heading==0,"Auto did not return to home")
     if options.remote then assert(zoneRequestTo==11,"Paired drone did not request HQ bounds") end
+    if options.shaftMachine or options.shaftUnknown then assert(blockQueries==1,"Unknown block approval not cached") end
     if options.shared then
         assert(not sharedHeld,"Shaft lease not released after docking")
         assert(world[key(1,76,2)],"Excavated beside shaft")
-        if not options.shaftBedrock then assert(not world[key(0,76,2)] and not world[key(0,75,2)],"Shared shaft not excavated") end
+        if not options.shaftBedrock and not options.shaftMachine then assert(not world[key(0,76,2)] and not world[key(0,75,2)],"Shared shaft not excavated") end
     end
     if options.expand then
         assert(not world[edgeStone],"Authorized forward section was not mined")
@@ -686,6 +750,8 @@ auto,dug,moves=autoTest({unloaded=true})
 assert(auto.status=="OUT_OF_BOUNDS" and auto.detail:find("chunk 0,0",1,true),"Unloaded chunk was not reported")
 auto,dug,moves=autoTest({remote=true})
 assert(auto.status=="RECALLED" and dug>0 and auto.busy==false,"Remote recall did not end mission")
+auto,dug,moves=autoTest({remote=true,remoteBlock=true})
+assert(auto.status=="RECALLED" and dug==0 and not auto.blockedBlock,"Recall while awaiting block approval failed")
 auto,dug,moves,disk,serialized=autoTest({expand=true})
 assert(auto.status=="OUT_OF_BOUNDS" and auto.segment==2 and dug>48,"Expansion did not extend and stop at unloaded chunk")
 local checkpoint=serialized[tonumber(disk["/hive/auto-progress.dat"])]
@@ -706,6 +772,10 @@ auto,dug,moves=autoTest({shared=true,sharedX=-2})
 assert(auto.status=="ZONE_DONE" and dug>0,"Shared entrance from second offset dock failed")
 auto,dug,moves=autoTest({shared=true,shaftBedrock=true})
 assert(auto.status=="BEDROCK" and dug==1,"Bedrock shaft did not return safely")
+auto,dug,moves=autoTest({shared=true,shaftMachine=true})
+assert(auto.status=="RETURNED" and dug==1 and auto.detail:find("create:mechanical_press"),"Denied Create machine not protected")
+auto,dug,moves=autoTest({shared=true,shaftUnknown=true})
+assert(auto.status=="ZONE_DONE" and dug>0,"Approved modded shaft block not mined")
 auto,dug,moves,disk,serialized=autoTest({independent=true})
 assert(auto.status=="QUARRY_DONE" and auto.layers==141 and auto.ore==1 and auto.detail:find("Bedrock reached in 4 columns"),"Independent bedrock quarry failed")
 local qc=serialized[tonumber(disk["/hive/quarry-progress.dat"])]
@@ -730,4 +800,14 @@ ok,err=run("mine/startup.lua",{
 },"MINE-01","713","-64","-4916","719","63","-4901","entrance","west")
 assert(not ok and err==sentinel,tostring(err))
 assert(sent.zone.entryX==716 and sent.zone.entryY==77 and sent.zone.entryZ==-4917)
+sent=nil
+local autoMineLabel
+ok,err=run("mine/startup.lua",{
+    peripheral=peripheralMock,print=function()end,
+    os={getComputerLabel=function()return nil end,setComputerLabel=function(v)autoMineLabel=v end,clock=function()return 0 end},
+    rednet={open=function()end,lookup=function()return 11 end,host=function(proto,name)assert(name=="MINE-02")end,
+        receive=function(proto)if proto=="HIVE.identity.v1" then return 11,{type="identity",role="mine",name="MINE-02"} end;if sent then error(sentinel) end;return 7,{type="discover"} end,
+        send=function(id,msg,proto)if proto=="HIVE.identity.v1" then assert(id==11 and msg.role=="mine") else sent=msg end end}
+},"auto","713","-64","-4916","719","63","-4901")
+assert(not ok and err==sentinel and sent.zone.name=="MINE-02" and autoMineLabel=="MINE-02","Automatic mine label failed")
 print("HIVE smoke, mining, docking and GPS-zone tests passed")

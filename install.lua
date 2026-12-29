@@ -1,4 +1,4 @@
--- HIVE v0.7.1 installer
+-- HIVE v0.7.2 installer
 local args = {...}
 local role = args[1]
 local base = "https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/"
@@ -6,7 +6,7 @@ local programs = { gps = "gps", controller = "controller", drone = "drone", mine
 
 if not programs[role] then
     print("Usage: wget run <installer URL> <role>")
-    print("Roles: controller | drone | gps X Y Z | mine NAME X1 Y1 Z1 X2 Y2 Z2")
+    print("Roles: controller | drone | gps X Y Z | mine NAME|auto X1 Y1 Z1 X2 Y2 Z2")
     return
 end
 
@@ -22,7 +22,7 @@ if role == "gps" then
 elseif role == "mine" then
     local name = args[2]
     assert(name and #name <= 32 and name:match("^[%w_-]+$"),
-        "Mine requires a unique name, e.g. MINE-01.")
+        "Use a unique mine name or auto for HQ numbering.")
     launchArgs[1] = name
     for j = 3, 8 do
         local n = tonumber(args[j])

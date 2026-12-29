@@ -1,4 +1,4 @@
--- HIVE v0.7.0: bounded strip mining + face-connected vein following.
+-- HIVE v0.7.2: bounded strip mining + face-connected vein following.
 -- No automated movement on startup. Launch explicitly with mine LENGTH [Y] or dock LENGTH [Y].
 assert(turtle, "This program must run on a turtle.")
 local modem = peripheral.find("modem", function(_, m) return m.isWireless() end)
@@ -23,6 +23,8 @@ local autoMode = mode == "auto" or quarryMode
 local dockMode = mode == "dock" or autoMode
 local tracked, initialForward, zone, home, gpsMismatch
 local shaftDig
+local blockDecisions={}
+local blockProtocol="HIVE.block.v1"
 local gpsKnown = true
 local hqID, pendingJob, jobRunning, pauseRequested, recallRequested
 local entryKey,entryToken,entryHeld,entrySerial
@@ -55,8 +57,8 @@ local function telemetry()
         if not mode and not autoMode and onIdlePosition and x then onIdlePosition({x=x,y=y,z=z}) end
         local fuel, occupied = turtle.getFuelLevel(), slots()
         rednet.broadcast({
-            version = 1, name = os.getComputerLabel() or name,
-            status = state.status, detail = state.detail,
+            version = 1, name = os.getComputerLabel() or name, smartName=true,
+            status = state.status, detail = state.detail, blockedBlock=state.blockedBlock,
             gps = x ~= nil, x = x, y = y, z = z,
             fuel = fuel, fuelLimit = turtle.getFuelLimit(), occupied = occupied,
             ore = state.ore, blocks = state.blocks,
@@ -114,6 +116,8 @@ for _, block in ipairs({
     "clay", "mud", "netherrack", "basalt", "blackstone", "soul_sand", "soul_soil",
     "end_stone", "terracotta", "smooth_basalt"
 }) do natural["minecraft:" .. block] = true end
+-- Create's raw naturally generated stone blocks (not processed variants).
+for _,block in ipairs({"limestone","scoria","asurine","crimsite","ochrum","veridium"}) do natural["create:"..block]=true end
 
 local function hazard(block)
     if not block then return false end
@@ -122,8 +126,13 @@ local function hazard(block)
         hasTag(block, {"minecraft:lava", "minecraft:water"})
 end
 
+local function hardProtected(block)
+    local n=block.name
+    return type(n)~="string" or hazard(block) or n:match("^computercraft:")~=nil or n=="minecraft:chest" or n=="minecraft:trapped_chest"
+        or n=="minecraft:barrel" or n=="minecraft:ender_chest" or n:match("shulker_box$")~=nil
+end
 local function canDig(block, oreOnly)
-    if hazard(block) then return false end
+    if hardProtected(block) then return false end
     if isOre(block) then return true end
     if oreOnly then return false end
     return natural[block.name] or hasTag(block, {
@@ -291,6 +300,41 @@ local function reserve()
     return ready()
 end
 
+-- Unknown blocks inside an authorized excavation wait for a fleet-wide HQ
+-- decision. Known hazards and infrastructure cannot be overridden here.
+local function digPermission(block,oreOnly,mayWait)
+    if canDig(block,oreOnly) then return true end
+    local id=block.name
+    if hardProtected(block) or oreOnly or not autoMode or not hqID then return false,"Protected: "..id end
+    if blockDecisions[id]=="allow" then return true end
+    if blockDecisions[id]=="block" then return false,"Blocked by HQ: "..id end
+    if not mayWait then return false,"Block changed; retry: "..id end
+    local status,detail=state.status,state.detail
+    state.blockedBlock=id
+    local function finish(ok,reason)
+        state.blockedBlock=nil;state.status,state.detail=status,detail
+        return ok,reason
+    end
+    while true do
+        local ok,err=controlGate()
+        if not ok then return finish(false,err) end
+        state.status,state.detail="WAIT_BLOCK","Decision required: "..id
+        rednet.send(hqID,{type="query",block=id},blockProtocol)
+        local deadline=os.clock()+4
+        while os.clock()<deadline do
+            local sender,msg=rednet.receive(blockProtocol,math.max(0,deadline-os.clock()))
+            if not sender then break end
+            if sender==hqID and type(msg)=="table" and msg.type=="decision" and msg.block==id
+                and (msg.action=="allow" or msg.action=="block") then
+                blockDecisions[id]=msg.action
+                if msg.action=="allow" then return finish(true) end
+                return finish(false,"Blocked by HQ: "..id)
+            end
+        end
+        sleep(1)
+    end
+end
+
 local function step(dir, oreOnly)
     if autoMode and not oreOnly and not inDigZone(predicted(dir)) then return false, "Mining boundary reached" end
     local enough, reason = reserve()
@@ -304,17 +348,15 @@ local function step(dir, oreOnly)
     -- At most four digs handle falling gravel without unlimited excavation.
     for attempt = 1, 4 do
         if not present then break end
-        if not canDig(block, oreOnly) then
-            return false, "Protected: " .. tostring(block.name)
-        end
+        local permitted,why=digPermission(block,oreOnly,true)
+        if not permitted then return false,why end
         enough, reason = reserve()
         if not enough then return false, reason end
         -- A service trip can change the world while away. Recheck before digging.
         present, block = inspect()
         if not present then break end
-        if not canDig(block, oreOnly) then
-            return false, "Protected: " .. tostring(block.name)
-        end
+        local permitted,why=digPermission(block,oreOnly,true)
+        if not permitted then return false,why end
         ok, err = safeDig(dir, oreOnly)
         if not ok then return false, err end
         local waited
@@ -328,9 +370,8 @@ local function step(dir, oreOnly)
         -- cuboid only a currently recognized ore may be broken, never host rock.
         present, block = inspect()
         if not present then break end
-        if not canDig(block, oreOnly) then
-            return false, "Protected: " .. tostring(block.name)
-        end
+        local permitted,why=digPermission(block,oreOnly,false)
+        if not permitted then return false,why end
         ok, err = dig()
         if not ok then return false, moveFailure(err,dir,"Dig failed") end
         state.blocks = state.blocks + 1
@@ -1276,6 +1317,7 @@ local function runJob(job)
     autoExpand=not quarryMode and job.expand==true
     tracked,initialForward,zone,gpsMismatch,dockFailure=nil,nil,nil,nil,nil
     entryKey,entryToken,entryHeld,shaftDig=nil,nil,false,nil
+    blockDecisions={}
     heading,trail,fuelGoal,serviceBaseline=0,{},512,0
     gpsKnown=true
     state={status="STARTING",detail="Preparing mission",ore=0,blocks=0,progress=0,length=0,
@@ -1300,7 +1342,11 @@ local function controlLoop()
             end
         end
         local sender,msg=rednet.receive(controlProtocol,2)
-        if hqID and sender==hqID and type(msg)=="table" and msg.type=="command" then
+        if hqID and sender==hqID and type(msg)=="table" and msg.type=="identity" and msg.role=="drone"
+            and type(msg.name)=="string" and msg.name:match("^DRONE%-%d+$") and #msg.name<=12 then
+            if os.getComputerLabel()~=msg.name then os.setComputerLabel(msg.name) end
+            name=msg.name
+        elseif hqID and sender==hqID and type(msg)=="table" and msg.type=="command" then
             local action=msg.action
             local accepted,detail=false,"Unknown command"
             if action=="DEPLOY" then
@@ -1337,7 +1383,7 @@ local function jobLoop()
     end
 end
 
-print("HIVE v0.7.0 | " .. name)
+print("HIVE v0.7.2 | " .. name)
 print("Hold Ctrl+T to stop. No auto-mining.")
 if mode == nil then
     print("Mine: /hive/drone.lua mine LENGTH [Y]")

@@ -1,4 +1,4 @@
--- HIVE v0.7.0 dedicated mine registry. No movement or chunk loading.
+-- HIVE v0.7.2 dedicated mine registry. No movement or chunk loading.
 local name, x1, y1, z1, x2, y2, z2, entrance, direction = ...
 assert(name and #name <= 32 and name:match("^[%w_-]+$"), "Usage: mine NAME X1 Y1 Z1 X2 Y2 Z2")
 local function integer(v)
@@ -18,6 +18,32 @@ local modem = assert(peripheral.find("modem", function(_, m) return m.isWireless
 rednet.open(peripheral.getName(modem))
 -- Configured absolute bounds are sufficient; the registry does not need
 -- its own GPS fix. Drones still require GPS for movement and excavation.
+if name:lower()=="auto" then
+    -- Keep a previously assigned name during HQ outages; an unnumbered new
+    -- registry must wait for HQ rather than invent a potentially duplicate name.
+    local saved=os.getComputerLabel()
+    if saved and saved:match("^MINE%-%d+$") then
+        -- Ask HQ again when available so existing allocations stay authoritative.
+    else saved=nil end
+    while true do
+        local hq=rednet.lookup("HIVE.control.v1","HIVE-HQ")
+        if hq then
+            rednet.send(hq,{type="register",role="mine"},"HIVE.identity.v1")
+            local deadline=os.clock()+4
+            while os.clock()<deadline do
+                local id,msg=rednet.receive("HIVE.identity.v1",math.max(0,deadline-os.clock()))
+                if not id then break end
+                if id==hq and type(msg)=="table" and msg.type=="identity" and msg.role=="mine"
+                    and type(msg.name)=="string" and msg.name:match("^MINE%-%d+$") and #msg.name<=11 then
+                    saved=msg.name;break
+                end
+            end
+        end
+        if saved then name=saved;break end
+        print("Waiting for HQ to assign mine name...");sleep(2)
+    end
+    zone.name=name
+end
 os.setComputerLabel(name)
 local protocol = "HIVE.mine.v1"
 local offsets={north={0,-1},south={0,1},east={1,0},west={-1,0}}
