@@ -78,3 +78,5 @@ Do not treat the GPS-zone mode as a substitute for checking area bounds, loaded 
 - Iterative vein traversal removes the fixed six-depth/24-block limits. Dock fuel target grows as necessary to replay long veins.
 - GPS verification, no ordinary excavation outside the zone, fuel/inventory checks, and return-path safety remain.
 - Existing automatic lane checkpoints restart once under the ore traversal revision.
+
+- Mine registry startup hotfix: configured absolute bounds no longer require a GPS fix on the registry itself; drone GPS checks are unchanged.

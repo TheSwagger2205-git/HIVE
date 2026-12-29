@@ -126,7 +126,7 @@ This is not a continuous mining scheduler. A new mission must be launched explic
 
 **Use `auto` mode for production-style mining.** The legacy `mine` and `dock` commands are still available for manual testing and do not enforce a mine boundary.
 
-Each mine has a stationary computer with an Ender Modem. The computer advertises a named, inclusive rectangular GPS cuboid. It does not need to be physically inside the mine. Install it using two opposite corners:
+Each mine has a stationary computer with an Ender Modem. The computer advertises a named, inclusive rectangular GPS cuboid. It does not need its own GPS fix and can boot before the GPS hosts (drones still need GPS). It does not need to be physically inside the mine. Install it using two opposite corners:
 
 ```sh
 wget run https://raw.githubusercontent.com/TheSwagger2205-git/HIVE/main/install.lua mine MINE-01 96 55 110 104 65 124

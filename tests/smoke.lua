@@ -469,7 +469,7 @@ assert(auto.status=="ZONE_DONE" and auto.ore==31,"Long connected vein was not fu
 -- Validate mine registry response and normalized corners.
 local sent
 ok,err=run("mine/startup.lua",{
-    peripheral=peripheralMock,gps={locate=function()return 0,77,0 end},
+    peripheral=peripheralMock,gps={locate=function()error("Registry must not require GPS")end},
     os={setComputerLabel=function()end},print=function()end,
     rednet={open=function()end,host=function(protocol,name)assert(name=="MINE-01")end,
         receive=function()if sent then error(sentinel) end;return 7,{type="zone_request",name="MINE-01"}end,
